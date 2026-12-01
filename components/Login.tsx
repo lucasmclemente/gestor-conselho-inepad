@@ -66,7 +66,7 @@ export const Login: React.FC<{ onEnterRecovery?: () => void }> = ({ onEnterRecov
             <form className="space-y-4" onSubmit={async (e) => {
               e.preventDefault();
               const code = otpCode.replace(/\D/g, '');
-              if (code.length < 6) return alert('Digite o código de 6 dígitos recebido por e-mail.');
+              if (code.length < 6) return alert('Digite o código de verificação recebido por e-mail.');
               setVerifying(true);
               const { error } = await supabase.auth.verifyOtp({ email: forgotEmail, token: code, type: 'recovery' });
               setVerifying(false);
@@ -76,13 +76,13 @@ export const Login: React.FC<{ onEnterRecovery?: () => void }> = ({ onEnterRecov
               onEnterRecovery?.();
             }}>
               <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700 font-bold">
-                Enviamos um <b>código de 6 dígitos</b> para <b>{forgotEmail}</b>. Digite-o abaixo para definir uma nova senha. O código vale por 1 hora.
+                Enviamos um <b>código de verificação</b> para <b>{forgotEmail}</b>. Digite-o abaixo para definir uma nova senha. O código vale por 1 hora.
               </div>
               <div>
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Código de verificação</label>
-                <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="000000"
-                  className="w-full mt-1.5 p-3.5 bg-white border border-slate-200 rounded-lg outline-none font-bold tracking-[0.5em] text-center text-lg focus:border-amber-400 transition-colors"
-                  value={otpCode} onChange={e => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required autoFocus />
+                <input inputMode="numeric" autoComplete="one-time-code" maxLength={10} placeholder="00000000"
+                  className="w-full mt-1.5 p-3.5 bg-white border border-slate-200 rounded-lg outline-none font-bold tracking-[0.3em] text-center text-lg focus:border-amber-400 transition-colors"
+                  value={otpCode} onChange={e => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 10))} required autoFocus />
               </div>
               <button disabled={verifying} className="w-full bg-amber-600 hover:bg-amber-700 text-white py-3.5 rounded-lg font-bold uppercase tracking-widest text-xs shadow-md transition-all disabled:opacity-50">
                 {verifying ? 'Validando...' : 'Validar código'}
