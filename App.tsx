@@ -4589,7 +4589,35 @@ const App = () => {
                         <div className="lg:col-span-2 space-y-6">
                           {canEdit && currentMeeting.id && (<button onClick={() => setIsConvocationOpen(true)} className="w-full py-4 bg-amber-50 border-2 border-amber-200 rounded-xl text-amber-700 font-bold uppercase text-[10px] tracking-widest flex items-center justify-center gap-3 hover:bg-amber-100 transition-all shadow-sm"><Mail size={18} /> Gerar Convocação Oficial do Conselho</button>)}
                           <div className="bg-white p-6 md:p-8 rounded-xl border border-slate-200 shadow-sm space-y-6">
-                            <h3 className="text-xs font-bold uppercase text-slate-500 tracking-widest flex items-center gap-2 border-b border-slate-50 pb-4"><UserCheck size={16} className="text-amber-600" /> Participantes</h3>
+                            <div className="flex items-center justify-between gap-3 border-b border-slate-50 pb-4 flex-wrap">
+                              <h3 className="text-xs font-bold uppercase text-slate-500 tracking-widest flex items-center gap-2"><UserCheck size={16} className="text-amber-600" /> Participantes</h3>
+                              {canEdit && (
+                                <div className="flex items-center gap-3 not-italic">
+                                  <button
+                                    onClick={() => {
+                                      const existing = new Set((currentMeeting.participants || []).map((p: any) => String(p.email || '').toLowerCase()));
+                                      const toAdd = (users || []).filter((u: any) => u.email && !existing.has(String(u.email).toLowerCase())).map((u: any) => ({ name: u.name, email: u.email, isExternal: false }));
+                                      if (toAdd.length === 0) { alert('Todos os membros do sistema já estão na lista.'); return; }
+                                      setCurrentMeeting({ ...currentMeeting, participants: [...(currentMeeting.participants || []), ...toAdd] });
+                                    }}
+                                    className="text-[9px] font-bold uppercase tracking-widest text-amber-600 hover:text-amber-700 flex items-center gap-1 transition-colors"
+                                    title="Adicionar todos os membros do sistema (mantém convidados externos)">
+                                    <UserCheck size={13} /> Todos os membros
+                                  </button>
+                                  {(currentMeeting.participants || []).length > 0 && (
+                                    <button
+                                      onClick={() => {
+                                        if (!window.confirm(`Remover todos os ${(currentMeeting.participants || []).length} participantes desta reunião?`)) return;
+                                        setCurrentMeeting({ ...currentMeeting, participants: [] });
+                                      }}
+                                      className="text-[9px] font-bold uppercase tracking-widest text-slate-400 hover:text-red-500 flex items-center gap-1 transition-colors"
+                                      title="Remover todos os participantes">
+                                      <UserMinus size={13} /> Limpar
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
                             <div className="space-y-2">{(currentMeeting.participants || []).map((p: any, i: any) => (
                               <div key={i} className={`flex justify-between items-center p-4 rounded-lg border group transition-all hover:shadow-md font-bold italic ${p.present === false ? 'bg-red-50 border-red-100' : 'bg-slate-50 border-slate-100 hover:bg-white'}`}>
                                 <div className="flex items-center gap-4">
