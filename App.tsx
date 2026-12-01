@@ -127,7 +127,7 @@ const App = () => {
     startDate: '', time: '09:00', endTime: '11:00', type: 'Híbrida', link: '', address: '',
     freq: 'mensal', count: 12, sendInvites: true,
   });
-  const [scheduleDates, setScheduleDates] = useState<string[]>([]);
+  const [scheduleDates, setScheduleDates] = useState<{ date: string; time: string; endTime: string }[]>([]);
   const [scheduleParticipants, setScheduleParticipants] = useState<any[]>([]);
 
   const [editingPart, setEditingPart] = useState<number | null>(null);
@@ -1664,23 +1664,27 @@ const App = () => {
     if (!scheduleForm.startDate) return alert('Informe a data da primeira reunião.');
     const step = FREQ_MONTHS[scheduleForm.freq] || 1;
     const qtd = Math.max(1, Math.min(24, Number(scheduleForm.count) || 1));
-    const dates = Array.from({ length: qtd }, (_, i) => addMonths(scheduleForm.startDate, step * i));
+    const dates = Array.from({ length: qtd }, (_, i) => ({
+      date: addMonths(scheduleForm.startDate, step * i),
+      time: scheduleForm.time || '',
+      endTime: scheduleForm.endTime || '',
+    }));
     setScheduleDates(dates);
   };
 
   const scheduleYear = async () => {
     if (!canEdit) return;
-    const dates = scheduleDates.filter(Boolean);
+    const dates = scheduleDates.filter((r: any) => r && r.date);
     if (dates.length === 0) return alert('Gere ao menos uma data antes de confirmar.');
     if (!scheduleForm.baseTitle.trim()) return alert('Informe o título base das reuniões.');
     setIsScheduling(true);
     try {
       const rows = dates.map((d) => ({
-        title: `${scheduleForm.baseTitle.trim()} — ${formatMonthYear(d)}`,
+        title: `${scheduleForm.baseTitle.trim()} — ${formatMonthYear(d.date)}`,
         status: 'Agendada',
-        date: d,
-        time: scheduleForm.time || null,
-        end_time: scheduleForm.endTime || null,
+        date: d.date,
+        time: d.time || null,
+        end_time: d.endTime || null,
         type: scheduleForm.type,
         link: scheduleForm.link,
         address: scheduleForm.address,
@@ -7561,13 +7565,16 @@ const App = () => {
               {/* Prévia editável das datas */}
               {scheduleDates.length > 0 && (
                 <div className="bg-white rounded-xl border border-slate-200 p-5">
-                  <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-3 flex items-center gap-2"><CalendarClock size={14} className="text-amber-600" /> {scheduleDates.length} datas — ajuste se necessário</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-1">
-                    {scheduleDates.map((d, i) => (
+                  <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-3 flex items-center gap-2"><CalendarClock size={14} className="text-amber-600" /> {scheduleDates.length} reuniões — ajuste data e horário</h4>
+                  <div className="grid grid-cols-1 gap-2 max-h-60 overflow-y-auto pr-1">
+                    {scheduleDates.map((r, i) => (
                       <div key={i} className="flex items-center gap-2 bg-slate-50 rounded-lg border border-slate-100 p-2">
-                        <span className="text-[10px] font-bold text-slate-400 w-6 text-center">{i + 1}</span>
-                        <input type="date" value={d} onChange={e => { const nd = [...scheduleDates]; nd[i] = e.target.value; setScheduleDates(nd); }} className="flex-1 p-2 border rounded text-sm font-bold outline-none bg-white focus:border-amber-400" />
-                        <button onClick={() => setScheduleDates(scheduleDates.filter((_, idx) => idx !== i))} className="p-1.5 text-slate-300 hover:text-red-500 transition-all"><X size={16} /></button>
+                        <span className="text-[10px] font-bold text-slate-400 w-5 text-center shrink-0">{i + 1}</span>
+                        <input type="date" value={r.date} onChange={e => { const nd = [...scheduleDates]; nd[i] = { ...nd[i], date: e.target.value }; setScheduleDates(nd); }} className="flex-1 min-w-0 p-2 border rounded text-sm font-bold outline-none bg-white focus:border-amber-400" />
+                        <input type="time" value={r.time} title="Início" onChange={e => { const nd = [...scheduleDates]; nd[i] = { ...nd[i], time: e.target.value }; setScheduleDates(nd); }} className="w-24 shrink-0 p-2 border rounded text-sm font-bold outline-none bg-white focus:border-amber-400" />
+                        <span className="text-slate-300 text-xs shrink-0">–</span>
+                        <input type="time" value={r.endTime} title="Fim" onChange={e => { const nd = [...scheduleDates]; nd[i] = { ...nd[i], endTime: e.target.value }; setScheduleDates(nd); }} className="w-24 shrink-0 p-2 border rounded text-sm font-bold outline-none bg-white focus:border-amber-400" />
+                        <button onClick={() => setScheduleDates(scheduleDates.filter((_, idx) => idx !== i))} className="p-1.5 text-slate-300 hover:text-red-500 transition-all shrink-0"><X size={16} /></button>
                       </div>
                     ))}
                   </div>
