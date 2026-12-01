@@ -124,7 +124,7 @@ const App = () => {
   const [isScheduling, setIsScheduling] = useState(false);
   const [scheduleForm, setScheduleForm] = useState({
     baseTitle: 'Reunião Ordinária do Conselho',
-    startDate: '', time: '09:00', type: 'Híbrida', link: '', address: '',
+    startDate: '', time: '09:00', endTime: '11:00', type: 'Híbrida', link: '', address: '',
     freq: 'mensal', count: 12, sendInvites: true,
   });
   const [scheduleDates, setScheduleDates] = useState<string[]>([]);
@@ -1680,6 +1680,7 @@ const App = () => {
         status: 'Agendada',
         date: d,
         time: scheduleForm.time || null,
+        end_time: scheduleForm.endTime || null,
         type: scheduleForm.type,
         link: scheduleForm.link,
         address: scheduleForm.address,
@@ -7510,8 +7511,12 @@ const App = () => {
                     <input type="date" value={scheduleForm.startDate} onChange={e => setScheduleForm({ ...scheduleForm, startDate: e.target.value })} className="w-full p-3 border rounded-lg text-sm font-bold outline-none focus:border-amber-400" />
                   </div>
                   <div>
-                    <label className="block text-[10px] font-bold text-slate-400 mb-1 uppercase tracking-widest">Horário</label>
-                    <input type="time" value={scheduleForm.time} onChange={e => setScheduleForm({ ...scheduleForm, time: e.target.value })} className="w-full p-3 border rounded-lg text-sm font-bold outline-none focus:border-amber-400" />
+                    <label className="block text-[10px] font-bold text-slate-400 mb-1 uppercase tracking-widest">Horário (início / fim)</label>
+                    <div className="flex items-center gap-2">
+                      <input type="time" value={scheduleForm.time} onChange={e => setScheduleForm({ ...scheduleForm, time: e.target.value })} className="w-full p-3 border rounded-lg text-sm font-bold outline-none focus:border-amber-400" />
+                      <span className="text-slate-300 font-bold shrink-0">–</span>
+                      <input type="time" value={scheduleForm.endTime} onChange={e => setScheduleForm({ ...scheduleForm, endTime: e.target.value })} className="w-full p-3 border rounded-lg text-sm font-bold outline-none focus:border-amber-400" />
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-400 mb-1 uppercase tracking-widest">Tipo</label>
