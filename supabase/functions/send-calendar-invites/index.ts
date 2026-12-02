@@ -50,6 +50,27 @@ function meetingDurationMin(start: string, end: string, pautas: any[]): number {
   return total > 0 ? total : 120
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+// A Resend limita ~2 req/s. Como enviamos UM convite por reunião (uma programação
+// anual = uma dezena de e-mails em sequência), sem espaçar/retentar a maioria toma
+// 429 e NENHUM convite chega (bug relatado na programação da Acquamix). Espaça +
+// repete em 429/5xx com backoff.
+async function postResend(apiKey: string, body: unknown, maxAttempts = 4): Promise<Response> {
+  let attempt = 0
+  while (true) {
+    attempt++
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+    })
+    if ((res.status !== 429 && res.status < 500) || attempt >= maxAttempts) return res
+    const retryAfter = Number(res.headers.get('retry-after')) || 0
+    await sleep(retryAfter > 0 ? retryAfter * 1000 : attempt * 800)
+  }
+}
+
 serve(async (req) => {
   const corsHeaders = getCorsHeaders(req)
 
@@ -153,13 +174,9 @@ serve(async (req) => {
       const icsBase64 = icsToBase64(buildICS([ev], attendees, organizer, 'REQUEST'))
 
       try {
-        const res = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${RESEND_API_KEY}`,
-          },
-          body: JSON.stringify({
+        // Espaça os envios p/ respeitar o limite da Resend (~2 req/s)
+        if (results.length > 0) await sleep(600)
+        const res = await postResend(RESEND_API_KEY ?? '', {
             from: 'Governança Boardplan <governanca@boardplan.com.br>',
             to: [organizer.email], // destinatários em BCC (B4: não expor a lista no To:)
             bcc: recipients,
@@ -197,7 +214,6 @@ serve(async (req) => {
                 </div>
               </div>
             `,
-          }),
         })
         if (res.ok) {
           results.push({ date: m.date, ok: true })

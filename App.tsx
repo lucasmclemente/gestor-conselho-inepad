@@ -1698,20 +1698,34 @@ const App = () => {
       setMeetings((prev) => [...created, ...prev]);
       addLog('Programação Anual', `${created.length} reuniões programadas.`);
 
+      let inviteMsg = '';
       if (scheduleForm.sendInvites) {
         const recipients = scheduleParticipants.map((p: any) => p.email).filter(Boolean);
-        if (recipients.length > 0) {
+        if (recipients.length === 0) {
+          inviteMsg = '\n\n⚠️ Nenhum participante com e-mail cadastrado — nenhum convite de calendário foi enviado.';
+        } else {
           try {
-            await supabase.functions.invoke('send-calendar-invites', {
+            const { data: inviteRes, error: inviteErr } = await supabase.functions.invoke('send-calendar-invites', {
               body: { meetings: created, recipients, clientName: clientProfile?.name || activeClientId || currentUser.client_id, organizer: { name: currentUser.name, email: currentUser.email } },
             });
-            addLog('Convites Calendário', `Convites de calendário enviados a ${recipients.length} participante(s).`);
+            if (inviteErr) {
+              let detail = inviteErr.message || String(inviteErr);
+              try { const ctx = await (inviteErr as any)?.context?.json?.(); if (ctx?.error) detail = ctx.error; } catch {}
+              inviteMsg = '\n\n⚠️ Convites de calendário NÃO enviados: ' + detail;
+            } else if (inviteRes && typeof inviteRes.failed === 'number' && inviteRes.failed > 0) {
+              const firstErr = (inviteRes.results || []).find((r: any) => !r.ok)?.error || '';
+              inviteMsg = `\n\n⚠️ Convites: ${inviteRes.sent} enviado(s), ${inviteRes.failed} falhou(aram).` + (firstErr ? ' Erro: ' + firstErr : '');
+              addLog('Convites Calendário', `Enviados ${inviteRes.sent}/${inviteRes.total}.`);
+            } else {
+              inviteMsg = `\n\nConvites de calendário enviados a ${recipients.length} participante(s).`;
+              addLog('Convites Calendário', `Convites de calendário enviados a ${recipients.length} participante(s).`);
+            }
           } catch (e: any) {
-            alert('Reuniões criadas, mas houve erro ao enviar os convites de calendário: ' + (e?.message || e));
+            inviteMsg = '\n\n⚠️ Convites de calendário NÃO enviados: ' + (e?.message || e);
           }
         }
       }
-      alert(`✅ ${created.length} reuniões programadas!` + (scheduleForm.sendInvites ? ' Convites de calendário enviados aos participantes.' : ''));
+      alert(`✅ ${created.length} reuniões programadas!` + inviteMsg);
       setIsScheduleOpen(false);
     } catch (e: any) {
       alert('Erro ao programar reuniões: ' + (e?.message || e));
