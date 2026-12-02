@@ -8,8 +8,24 @@ import { SubtaskList } from './SubtaskList';
 //   com os materiais daquela pauta e um botão para anexar material (reusa a Edge Function pauta-materials).
 // view='acoes': o Plano de Ação dele (ações onde ele é responsável), somente leitura.
 // Nunca expõe ordem do dia completa, atas, deliberações nem a aba de materiais da reunião.
-export const ControllerArea: React.FC<{ currentUser: any; meetings: any[]; onMeetingUpdated: (m: any) => void; view: 'pautas' | 'acoes' }> = ({ currentUser, meetings, onMeetingUpdated, view }) => {
+export const ControllerArea: React.FC<{ currentUser: any; meetings: any[]; members?: any[]; onMeetingUpdated: (m: any) => void; view: 'pautas' | 'acoes' }> = ({ currentUser, meetings, members, onMeetingUpdated, view }) => {
   const myName = currentUser?.name || '';
+  // Vínculo é por NOME. Casamento TOLERANTE: ignora acentos, caixa e espaços extras
+  // (em multi-empresa o mesmo nome costuma ser salvo com pequenas variações, o que
+  // quebrava o '===' exato e zerava "Minhas Pautas"/"Meu Plano de Ação" do Controller).
+  const norm = (s: any) => String(s ?? '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
+  // currentUser.name vem do user_metadata (pode divergir de members.name, que é o que o
+  // seletor de responsável grava). Por isso também resolvemos o nome canônico pelo E-MAIL
+  // (único) na lista de membros — casa mesmo se o user_metadata estiver desatualizado/vazio.
+  const myEmailN = String(currentUser?.email || '').trim().toLowerCase();
+  const myNames = new Set<string>(
+    [norm(myName), ...((members || [])
+      .filter((m: any) => myEmailN && String(m?.email || '').trim().toLowerCase() === myEmailN)
+      .map((m: any) => norm(m?.name)))].filter(Boolean),
+  );
+  const nameIs = (v: any) => myNames.has(norm(v));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busyIdx, setBusyIdx] = useState<number | null>(null);
   const [commentKey, setCommentKey] = useState<string | null>(null);
@@ -38,7 +54,7 @@ export const ControllerArea: React.FC<{ currentUser: any; meetings: any[]; onMee
     finally { setCommentSaving(false); }
   };
 
-  const isMine = (p: any) => p && p.type !== 'intervalo' && p.resp === myName;
+  const isMine = (p: any) => p && p.type !== 'intervalo' && nameIs(p.resp);
   const myMeetings = meetings.filter(m => (m.pautas || []).some(isMine));
   const selected = myMeetings.find(m => m.id === selectedId) || null;
 
@@ -79,8 +95,8 @@ export const ControllerArea: React.FC<{ currentUser: any; meetings: any[]; onMee
     const myActions = meetings.flatMap((m: any) => (m.acoes || [])
       .filter((a: any) => {
         const resps = a.resps?.length > 0 ? a.resps : (a.resp ? [a.resp] : []);
-        const inSub = (a.subtasks || []).some((s: any) => s.resp === myName);
-        return resps.includes(myName) || inSub; // ações minhas OU onde sou responsável de uma subtarefa
+        const inSub = (a.subtasks || []).some((s: any) => nameIs(s.resp));
+        return resps.some((r: any) => nameIs(r)) || inSub; // ações minhas OU onde sou responsável de uma subtarefa
       })
       .map((a: any) => ({ ...a, meetingTitle: m.title, meetingId: m.id })));
     const order = (s: string) => s === 'Atrasada' ? 0 : s === 'Pendente' ? 1 : s === 'Em Andamento' ? 2 : 3;
@@ -117,7 +133,7 @@ export const ControllerArea: React.FC<{ currentUser: any; meetings: any[]; onMee
                   action={a}
                   participants={(meetings.find((mm: any) => mm.id === a.meetingId)?.participants || []).filter((p: any) => !p.isExternal)}
                   currentUser={currentUser}
-                  canEditParent={(a.resps?.length > 0 ? a.resps : (a.resp ? [a.resp] : [])).includes(myName)}
+                  canEditParent={(a.resps?.length > 0 ? a.resps : (a.resp ? [a.resp] : [])).some((r: any) => nameIs(r))}
                   onChanged={(ua: any) => applyActionUpdate(a.meetingId, a.id, ua)}
                 />
 
