@@ -4151,10 +4151,10 @@ const App = () => {
                 <LiveQA currentUser={currentUser} activeClientId={activeClientId} addLog={addLog} />
               )}
               {activeMenu === 'minhas-pautas' && isControllerLike && (
-                <ControllerArea currentUser={currentUser} meetings={meetings} onMeetingUpdated={(m: any) => setMeetings(prev => prev.map(x => x.id === m.id ? m : x))} view="pautas" />
+                <ControllerArea currentUser={currentUser} meetings={meetings} members={clientMembers} onMeetingUpdated={(m: any) => setMeetings(prev => prev.map(x => x.id === m.id ? m : x))} view="pautas" />
               )}
               {activeMenu === 'minhas-acoes' && isControllerLike && (
-                <ControllerArea currentUser={currentUser} meetings={meetings} onMeetingUpdated={(m: any) => setMeetings(prev => prev.map(x => x.id === m.id ? m : x))} view="acoes" />
+                <ControllerArea currentUser={currentUser} meetings={meetings} members={clientMembers} onMeetingUpdated={(m: any) => setMeetings(prev => prev.map(x => x.id === m.id ? m : x))} view="acoes" />
               )}
               {activeMenu === 'engajamento' && canEdit && (
                 <Engajamento meetings={meetings} members={clientMembers} clientId={superAll ? null : (activeClientId || currentUser?.client_id)} clientName={superAll ? 'Consolidado Geral' : (clientProfile?.name || activeClientId || currentUser?.client_id)} />
