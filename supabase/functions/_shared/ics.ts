@@ -53,12 +53,18 @@ export function buildICS(
 ): string {
   const dtstamp = fmt(new Date());
 
-  const attendeeLines = attendees
-    .filter((a) => a.email)
-    .map(
-      (a) =>
-        `ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=${esc(a.name || a.email)}:mailto:${escEmail(a.email)}`,
-    );
+  // Em PUBLISH (lote anual "reserve a agenda") NÃO emitimos ATTENDEE/RSVP: isso faz
+  // Outlook/Google/Apple importarem TODOS os VEVENTs do arquivo, em vez de tratá-lo
+  // como um único convite (quando só o 1º evento entrava na agenda do convidado).
+  // Em REQUEST (convocação de 1 reunião) mantemos o RSVP como antes.
+  const attendeeLines = method === 'REQUEST'
+    ? attendees
+        .filter((a) => a.email)
+        .map(
+          (a) =>
+            `ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=${esc(a.name || a.email)}:mailto:${escEmail(a.email)}`,
+        )
+    : [];
 
   const vevents = events.flatMap((ev) => {
     const start = localToUTC(ev.date, ev.time);

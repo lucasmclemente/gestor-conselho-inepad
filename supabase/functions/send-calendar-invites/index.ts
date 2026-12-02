@@ -129,10 +129,13 @@ serve(async (req) => {
         time: m.time || '09:00',
         durationMin: meetingDurationMin(m.time, m.end_time, m.pautas),
         location: meetingLocation(m),
-        description: 'Reunião programada do Conselho. Confirme sua presença respondendo a este convite.',
+        description: 'Reunião programada do Conselho. A confirmação de presença será solicitada na convocação de cada reunião.',
       }))
 
-    const ics = buildICS(events, attendees, organizer, 'REQUEST')
+    // PUBLISH (não REQUEST): um .ics com VÁRIOS eventos só é importado por inteiro
+    // pelos clientes de agenda no método PUBLISH. Em REQUEST, Outlook/Google tratam
+    // o arquivo como um único convite e reservam apenas o 1º evento.
+    const ics = buildICS(events, attendees, organizer, 'PUBLISH')
     const icsBase64 = icsToBase64(ics)
 
     // Lista das datas para o corpo do e-mail
@@ -165,7 +168,7 @@ serve(async (req) => {
           {
             filename: 'reunioes-conselho.ics',
             content: icsBase64,
-            content_type: 'text/calendar; method=REQUEST; charset=UTF-8',
+            content_type: 'text/calendar; method=PUBLISH; charset=UTF-8',
           },
         ],
         html: `
@@ -175,7 +178,7 @@ serve(async (req) => {
             </div>
             <div style="padding: 40px; color: #1e293b;">
               <h2 style="color: #b45309; font-style: italic; margin-bottom: 5px;">Programação Anual do Conselho${orgLabel}</h2>
-              <p style="font-size: 15px; margin-top: 0; color: #475569;">Prezado(a) conselheiro(a), seguem as reuniões programadas. Adicione-as à sua agenda usando o convite anexo (.ics) e confirme sua presença.</p>
+              <p style="font-size: 15px; margin-top: 0; color: #475569;">Prezado(a) conselheiro(a), seguem as reuniões programadas. Adicione todas à sua agenda de uma vez usando o arquivo anexo (.ics). A confirmação de presença será solicitada na convocação de cada reunião.</p>
 
               <h4 style="text-transform: uppercase; font-size: 12px; color: #64748b; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px; margin-top: 30px;">Reuniões Programadas</h4>
               ${datesHtml}
