@@ -58,13 +58,15 @@ serve(async (req) => {
     })
   }
 
-  // Autorização: só Adm/Sec/Super; o tenant é validado após carregar a reunião
-  const role = (user.app_metadata as any)?.role ?? ''
+  // Autorização por PAPEL POR CLIENTE (client_roles) — o tenant é validado após carregar a reunião.
+  const globalRole = (user.app_metadata as any)?.role ?? ''
   const homeClient = (user.app_metadata as any)?.client_id ?? null
   const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
-  if (!['Administrador', 'Secretário', 'SuperAdmin'].includes(role)) {
-    return new Response(JSON.stringify({ error: 'Sem permissão.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-  }
+  const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
+  const isSuper = globalRole === 'SuperAdmin'
+  const WRITER_ROLES = ['Administrador', 'Secretário', 'SuperAdmin']
+  const effRoleFor = (c: string) => (c && clientRoles[c]) || globalRole
+  const hasClientAccess = (c: string) => isSuper || c === homeClient || secClients.includes(c) || !!clientRoles[c]
 
   try {
     const { meetingTitle, minuteName, minuteUrl, actions, pendingSummary, meetingId, ataId, appOrigin } = await req.json()
@@ -85,7 +87,7 @@ serve(async (req) => {
     const { data: meeting } = await admin.from('meetings').select('client_id, participants, atas').eq('id', meetingId).maybeSingle()
     if (!meeting) return new Response(JSON.stringify({ error: 'Reunião não encontrada.' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     // Isolamento de tenant: a reunião tem que ser do cliente do solicitante (ou multi-empresa/Super)
-    if (role !== 'SuperAdmin' && meeting.client_id !== homeClient && !secClients.includes(meeting.client_id)) {
+    if (!isSuper && (!hasClientAccess(meeting.client_id) || !WRITER_ROLES.includes(effRoleFor(meeting.client_id)))) {
       return new Response(JSON.stringify({ error: 'Sem permissão para esta empresa.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
     for (const p of (meeting.participants || [])) {

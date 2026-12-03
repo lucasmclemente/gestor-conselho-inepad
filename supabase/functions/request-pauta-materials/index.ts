@@ -28,10 +28,14 @@ serve(async (req) => {
   const uc = createClient(URLV, Deno.env.get('SUPABASE_ANON_KEY') ?? '', { global: { headers: { Authorization: auth } } })
   const { data: { user } } = await uc.auth.getUser()
   if (!user) return json({ error: 'Unauthorized' }, 401)
-  const role = (user.app_metadata as any)?.role ?? ''
+  const globalRole = (user.app_metadata as any)?.role ?? ''
   const homeClient = (user.app_metadata as any)?.client_id ?? null
   const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
-  if (!['Administrador', 'Secretário', 'SuperAdmin'].includes(role)) return json({ error: 'Sem permissão.' }, 403)
+  const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
+  const isSuper = globalRole === 'SuperAdmin'
+  const WRITER_ROLES = ['Administrador', 'Secretário', 'SuperAdmin']
+  const effRoleFor = (c: string) => (c && clientRoles[c]) || globalRole
+  const hasClientAccess = (c: string) => isSuper || c === homeClient || secClients.includes(c) || !!clientRoles[c]
 
   try {
     const { meetingId, appOrigin } = await req.json()
@@ -39,7 +43,7 @@ serve(async (req) => {
     const { data: meeting } = await admin.from('meetings').select('id, client_id, title, date, time, pautas, participants').eq('id', meetingId).maybeSingle()
     if (!meeting) return json({ error: 'Reunião não encontrada.' }, 404)
     const cid = meeting.client_id
-    if (role !== 'SuperAdmin' && cid !== homeClient && !secClients.includes(cid)) return json({ error: 'Sem permissão para esta empresa.' }, 403)
+    if (!isSuper && (!hasClientAccess(cid) || !WRITER_ROLES.includes(effRoleFor(cid)))) return json({ error: 'Sem permissão para esta empresa.' }, 403)
 
     // garante uid em cada pauta (link/token estável)
     let changed = false

@@ -66,18 +66,20 @@ serve(async (req) => {
   const { data: { user }, error: aerr } = await authClient.auth.getUser()
   if (aerr || !user) return json({ error: 'Unauthorized' }, 401)
 
-  const role = (user.app_metadata as any)?.role ?? ''
+  const globalRole = (user.app_metadata as any)?.role ?? ''
   const homeClient = (user.app_metadata as any)?.client_id ?? null
   const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
-  if (!['Administrador', 'Secretário', 'SuperAdmin'].includes(role)) {
-    return json({ error: 'Apenas Administrador e Secretário podem redigir a pauta.' }, 403)
-  }
+  const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
+  const isSuper = globalRole === 'SuperAdmin'
+  const WRITER_ROLES = ['Administrador', 'Secretário', 'SuperAdmin']
+  const effRoleFor = (c: string) => (c && clientRoles[c]) || globalRole
+  const hasClientAccess = (c: string) => isSuper || c === homeClient || secClients.includes(c) || !!clientRoles[c]
 
   try {
     const { clientId, context, grupos } = await req.json()
     const cid = String(clientId || '')
     if (!cid) return json({ error: 'Cliente não informado.' }, 400)
-    const tenantOk = role === 'SuperAdmin' || cid === homeClient || secClients.includes(cid)
+    const tenantOk = isSuper || (hasClientAccess(cid) && WRITER_ROLES.includes(effRoleFor(cid)))
     if (!tenantOk) return json({ error: 'Sem permissão para este cliente.' }, 403)
 
     const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY')
