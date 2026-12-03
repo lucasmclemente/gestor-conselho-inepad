@@ -99,18 +99,23 @@ serve(async (req) => {
     })
   }
 
-  // Autorização: só Adm/Sec/Super, e apenas para reuniões do próprio tenant
-  const role = (user.app_metadata as any)?.role ?? ''
+  // Autorização: Adm/Sec/Super — considerando o PAPEL POR CLIENTE (client_roles), não só
+  // o papel global. Alguém pode ser Conselheiro na casa dela e Secretário/Admin em outro
+  // cliente (ex.: Acquamix) via client_roles; o papel específico do cliente sobrepõe o global.
+  // (Espelha effectiveRole do frontend; a checagem real por cliente é feita após ler o body.)
+  const globalRole = (user.app_metadata as any)?.role ?? ''
   const homeClient = (user.app_metadata as any)?.client_id ?? null
   const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
-  if (!['Administrador', 'Secretário', 'SuperAdmin'].includes(role)) {
-    return new Response(JSON.stringify({ error: 'Sem permissão.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-  }
+  const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
+  const isSuper = globalRole === 'SuperAdmin'
+  const WRITER_ROLES = ['Administrador', 'Secretário', 'SuperAdmin']
+  const effRoleFor = (cid: string) => (cid && clientRoles[cid]) || globalRole
+  const hasClientAccess = (cid: string) => isSuper || cid === homeClient || secClients.includes(cid) || !!clientRoles[cid]
 
   try {
     const { meetings, recipients, clientName, organizer: organizerInput } = await req.json()
     const cids = [...new Set((Array.isArray(meetings) ? meetings : []).map((m: any) => m?.client_id))]
-    if (role !== 'SuperAdmin' && (cids.length === 0 || cids.some((c: any) => !c || (c !== homeClient && !secClients.includes(c))))) {
+    if (!isSuper && (cids.length === 0 || cids.some((c: any) => !c || !hasClientAccess(c) || !WRITER_ROLES.includes(effRoleFor(c))))) {
       return new Response(JSON.stringify({ error: 'Sem permissão para esta empresa.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
     const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')
