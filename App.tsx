@@ -30,6 +30,9 @@ import { MfaGate, MfaManageModal } from './components/Mfa';
 import { Engajamento } from './components/Engajamento';
 import { SealVerify } from './components/SealVerify';
 import { Diretorio } from './components/Diretorio';
+import { PublicTitularRequest } from './components/PublicTitularRequest';
+import { CookieBanner } from './components/CookieBanner';
+import { ConsentModal } from './components/ConsentModal';
 import { generateSealCertificate } from './services/generateSealCertificate';
 import { Login, RecoverPassword } from './components/Login';
 
@@ -55,6 +58,12 @@ const App = () => {
   const [showDirectory] = useState<boolean>(() => {
     try { return new URLSearchParams(window.location.search).has('diretorio'); } catch { return false; }
   });
+  const [showTitular] = useState<boolean>(() => {
+    try { return new URLSearchParams(window.location.search).has('titular'); } catch { return false; }
+  });
+  // Ciência LGPD (1º login): null = ainda não verificado; true = precisa aceitar; false = ok
+  const [needsConsent, setNeedsConsent] = useState<boolean | null>(null);
+  const [consentSaving, setConsentSaving] = useState(false);
   const [users, setUsers] = useState<any[]>([]);
   const [meetings, setMeetings] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -403,6 +412,32 @@ const App = () => {
     });
     return () => subscription.unsubscribe();
   }, []);
+
+  // Ciência LGPD: ao logar, verifica se o usuário já registrou o consentimento de Privacidade/Termos.
+  // Em qualquer erro (ex.: tabela ausente no ambiente), não exibe o modal — nunca trava o acesso.
+  useEffect(() => {
+    if (!currentUser?.id) { setNeedsConsent(null); return; }
+    let cancel = false;
+    (async () => {
+      try {
+        const { data, error } = await supabase.from('user_consents')
+          .select('user_id').eq('user_id', currentUser.id).eq('doc', 'privacidade-termos').maybeSingle();
+        if (cancel) return;
+        setNeedsConsent(!error && !data);
+      } catch { if (!cancel) setNeedsConsent(false); }
+    })();
+    return () => { cancel = true; };
+  }, [currentUser?.id]);
+
+  const acceptConsent = async () => {
+    if (!currentUser?.id) return;
+    setConsentSaving(true);
+    try {
+      await supabase.from('user_consents').insert({ user_id: currentUser.id, doc: 'privacidade-termos', version: 'v2026-12' });
+    } catch { /* não trava o usuário se o registro falhar */ }
+    setConsentSaving(false);
+    setNeedsConsent(false);
+  };
 
   const fetchMemberProfile = async (userId: string) => {
     // Lê os claims de segurança (role/client_id/secretary_clients) do app_metadata,
@@ -3846,6 +3881,11 @@ const App = () => {
     return <Diretorio />;
   }
 
+  // ── Canal do Titular de Dados (LGPD Art. 18, página pública sem login) ──
+  if (showTitular) {
+    return <PublicTitularRequest />;
+  }
+
   // ── Verificação pública de selo de governança (sem login) ──
   if (sealCode) {
     return <SealVerify code={sealCode} />;
@@ -3867,11 +3907,13 @@ const App = () => {
   }
 
   if (!currentUser) {
-    return <Login onEnterRecovery={() => setIsRecovering(true)} />;
+    return (<><Login onEnterRecovery={() => setIsRecovering(true)} /><CookieBanner /></>);
   }
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row font-sans overflow-hidden text-slate-800">
+      <CookieBanner />
+      {needsConsent === true && <ConsentModal userName={currentUser?.name} saving={consentSaving} onAccept={acceptConsent} />}
       {isMobileMenuOpen && <div className="fixed inset-0 bg-slate-900/60 z-40 md:hidden backdrop-blur-sm" onClick={() => setIsMobileMenuOpen(false)} />}
 
       <aside className={`fixed inset-y-0 left-0 z-50 bg-slate-900 text-slate-300 flex flex-col shadow-xl transition-all duration-300 md:relative transform ${isMobileMenuOpen ? 'translate-x-0 w-64' : '-translate-x-full md:translate-x-0'} ${isSidebarCollapsed ? 'md:w-20' : 'md:w-64'}`}>

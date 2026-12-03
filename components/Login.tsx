@@ -49,6 +49,9 @@ export const Login: React.FC<{ onEnterRecovery?: () => void }> = ({ onEnterRecov
           <a href="/?diretorio" className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-amber-500 hover:text-amber-400 transition-colors w-fit">
             <ShieldCheck size={14} /> Conselhos certificados pela INEPAD <ChevronRight size={13} />
           </a>
+          <a href="/?titular" className="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-500 hover:text-slate-300 transition-colors w-fit">
+            Canal do Titular de Dados (LGPD) <ChevronRight size={12} />
+          </a>
           <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide text-slate-500"><span className="w-4 h-px bg-slate-700" /> INEPAD Governança e Sucessão</div>
         </div>
       </div>
