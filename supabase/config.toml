@@ -544,3 +544,8 @@ entrypoint = "./functions/request-pauta-materials/index.ts"
 enabled = true
 verify_jwt = false
 entrypoint = "./functions/pauta-materials/index.ts"
+
+[functions.titular-request]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/titular-request/index.ts"

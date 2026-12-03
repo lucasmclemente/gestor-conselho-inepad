@@ -236,7 +236,11 @@ export const PublicQA: React.FC<{ code: string }> = ({ code }) => {
             )}
           </>
         )}
-        <p className="text-center text-[10px] text-slate-500 mt-6 uppercase tracking-widest font-bold">Boardplan • INEPAD Governança</p>
+        <p className="text-center text-[10px] text-slate-400 mt-6 leading-relaxed max-w-md mx-auto">
+          Ao participar, você concorda que o nome informado (opcional), um identificador do seu dispositivo e suas
+          respostas sejam tratados para viabilizar o evento, conforme a nossa Política de Privacidade (LGPD).
+        </p>
+        <p className="text-center text-[10px] text-slate-500 mt-3 uppercase tracking-widest font-bold">Boardplan • INEPAD Governança</p>
       </div>
     </div>
   );
