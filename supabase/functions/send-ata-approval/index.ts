@@ -51,8 +51,12 @@ serve(async (req) => {
   const role = (user.app_metadata as any)?.role
   const clientId = (user.app_metadata as any)?.client_id
   const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
+  const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
   const isSuper = role === 'SuperAdmin'
-  if (!['Administrador', 'Secretário', 'SuperAdmin'].includes(role)) return json({ error: 'Apenas Administrador/Secretário podem solicitar aprovação.' }, 403)
+  const WRITER_ROLES = ['Administrador', 'Secretário', 'SuperAdmin']
+  // Papel efetivo por cliente (client_roles sobrepõe o global); checagem real por tenant, abaixo.
+  const effRoleFor = (c: string) => (c && clientRoles[c]) || role
+  const hasClientAccess = (c: string) => isSuper || c === clientId || secClients.includes(c) || !!clientRoles[c]
 
   try {
     const { meetingId, ataId, appOrigin, onlyPending, approverNames } = await req.json()
@@ -65,7 +69,7 @@ serve(async (req) => {
     const { data: meeting, error: mErr } = await admin.from('meetings').select('id, title, client_id, atas, participants').eq('id', meetingId).maybeSingle()
     if (mErr) throw new Error(mErr.message)
     if (!meeting) return json({ error: 'Reunião não encontrada.' }, 404)
-    if (!isSuper && meeting.client_id !== clientId && !secClients.includes(meeting.client_id)) return json({ error: 'Sem permissão.' }, 403)
+    if (!isSuper && (!hasClientAccess(meeting.client_id) || !WRITER_ROLES.includes(effRoleFor(meeting.client_id)))) return json({ error: 'Sem permissão.' }, 403)
 
     const atas = [...(meeting.atas || [])]
     if (atas.length === 0) return json({ error: 'Não há ata publicada nesta reunião.' }, 400)

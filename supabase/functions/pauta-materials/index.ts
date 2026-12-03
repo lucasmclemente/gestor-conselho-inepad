@@ -48,17 +48,26 @@ serve(async (req) => {
       const role = (user.app_metadata as any)?.role ?? ''
       const homeClient = (user.app_metadata as any)?.client_id ?? null
       const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
+      const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
       const name = (user.user_metadata as any)?.name || user.email || ''
-      isEditor = ['Administrador', 'Secretário', 'SuperAdmin'].includes(role)
+      // isEditor é resolvido pelo PAPEL POR CLIENTE da reunião (abaixo, após carregá-la).
       allowResp = name
       meetingId = body.meetingId
-      jwtCtx = { role, homeClient, secClients }
+      jwtCtx = { role, homeClient, secClients, clientRoles }
     }
     if (!meetingId) return json({ error: 'Reunião não informada.' }, 400)
 
     const { data: meeting } = await admin.from('meetings').select('id, client_id, title, date, time, pautas').eq('id', meetingId).maybeSingle()
     if (!meeting) return json({ error: 'Reunião não encontrada.' }, 404)
-    if (jwtCtx && jwtCtx.role !== 'SuperAdmin' && meeting.client_id !== jwtCtx.homeClient && !jwtCtx.secClients.includes(meeting.client_id)) return json({ error: 'Sem permissão para esta empresa.' }, 403)
+    if (jwtCtx) {
+      const mcid = meeting.client_id
+      const isSuper = jwtCtx.role === 'SuperAdmin'
+      const effRole = (mcid && jwtCtx.clientRoles[mcid]) || jwtCtx.role
+      const hasAccess = isSuper || mcid === jwtCtx.homeClient || jwtCtx.secClients.includes(mcid) || !!jwtCtx.clientRoles[mcid]
+      if (!hasAccess) return json({ error: 'Sem permissão para esta empresa.' }, 403)
+      // Editor = Adm/Sec/Super EFETIVO no cliente da reunião (ex.: Secretária só via client_roles)
+      isEditor = ['Administrador', 'Secretário', 'SuperAdmin'].includes(effRole)
+    }
 
     const pautas: any[] = Array.isArray(meeting.pautas) ? meeting.pautas : []
     const mine = (p: any) => isEditor || (allowResp && p.resp === allowResp)

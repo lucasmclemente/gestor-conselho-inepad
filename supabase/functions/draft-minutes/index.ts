@@ -88,12 +88,14 @@ serve(async (req) => {
   const { data: { user }, error: aerr } = await authClient.auth.getUser()
   if (aerr || !user) return json({ error: 'Unauthorized' }, 401)
 
-  const role = (user.app_metadata as any)?.role ?? ''
+  const globalRole = (user.app_metadata as any)?.role ?? ''
   const homeClient = (user.app_metadata as any)?.client_id ?? null
   const secClients: string[] = Array.isArray((user.app_metadata as any)?.secretary_clients) ? (user.app_metadata as any).secretary_clients : []
-  if (!['Administrador', 'Secretário', 'SuperAdmin'].includes(role)) {
-    return json({ error: 'Apenas Administrador e Secretário podem rascunhar a ata.' }, 403)
-  }
+  const clientRoles: Record<string, string> = ((user.app_metadata as any)?.client_roles && typeof (user.app_metadata as any).client_roles === 'object') ? (user.app_metadata as any).client_roles : {}
+  const isSuper = globalRole === 'SuperAdmin'
+  const WRITER_ROLES = ['Administrador', 'Secretário', 'SuperAdmin']
+  const effRoleFor = (c: string) => (c && clientRoles[c]) || globalRole
+  const hasClientAccess = (c: string) => isSuper || c === homeClient || secClients.includes(c) || !!clientRoles[c]
 
   try {
     const { meetingId, transcript } = await req.json()
@@ -123,7 +125,7 @@ serve(async (req) => {
     if (mErr) throw new Error(mErr.message)
     if (!meeting) return json({ error: 'Reunião não encontrada.' }, 404)
     const cid = meeting.client_id
-    const tenantOk = role === 'SuperAdmin' || cid === homeClient || secClients.includes(cid)
+    const tenantOk = isSuper || (hasClientAccess(cid) && WRITER_ROLES.includes(effRoleFor(cid)))
     if (!tenantOk) return json({ error: 'Sem permissão para esta reunião.' }, 403)
 
     const pautas: any[] = meeting.pautas || []
