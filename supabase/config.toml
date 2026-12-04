@@ -548,3 +548,8 @@ entrypoint = "./functions/pauta-materials/index.ts"
 enabled = true
 verify_jwt = false
 entrypoint = "./functions/titular-request/index.ts"
+
+[functions.cancel-meeting-invite]
+enabled = true
+verify_jwt = true
+import_map = "./functions/cancel-meeting-invite/deno.json"

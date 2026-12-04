@@ -1800,11 +1800,26 @@ const App = () => {
 
   const deleteMeeting = async (id: string, title: string) => {
     if (!canEdit) return;
-    if (!window.confirm(`Deseja excluir "${title}"?`)) return;
+    const meeting = meetings.find(m => m.id === id);
+    const emails = (meeting?.participants || []).map((p: any) => p.email).filter((e: string) => e);
+    const msg = emails.length > 0
+      ? `Deseja excluir "${title}"?\n\nOs convites de agenda já enviados serão CANCELADOS e o evento será removido da agenda dos participantes.`
+      : `Deseja excluir "${title}"?`;
+    if (!window.confirm(msg)) return;
+    // Cancela o evento na agenda ANTES de apagar (a função precisa do registro p/ o SEQUENCE).
+    if (meeting && emails.length > 0) {
+      try {
+        await supabase.functions.invoke('cancel-meeting-invite', {
+          body: { meetingData: meeting, recipients: emails, organizer: { name: currentUser.name, email: currentUser.email } },
+        });
+      } catch (_) { /* não bloqueia a exclusão se o cancelamento falhar */ }
+    }
     const { error } = await supabase.from('meetings').delete().eq('id', id);
     if (!error) {
       setMeetings(prev => prev.filter(m => m.id !== id));
       addLog('Exclusão', `Reunião excluída: ${title}`);
+    } else {
+      alert('Erro ao excluir: ' + error.message);
     }
   };
 
