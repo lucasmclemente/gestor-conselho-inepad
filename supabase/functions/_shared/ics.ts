@@ -49,9 +49,12 @@ export function buildICS(
   events: ICSEvent[],
   attendees: ICSAttendee[],
   organizer: { name: string; email: string },
-  method: 'REQUEST' | 'PUBLISH' = 'REQUEST',
+  method: 'REQUEST' | 'PUBLISH' | 'CANCEL' = 'REQUEST',
 ): string {
   const dtstamp = fmt(new Date());
+  // CANCEL: o evento é REMOVIDO da agenda (STATUS:CANCELLED + METHOD:CANCEL, mesmo UID
+  // e SEQUENCE maior que o do convite original).
+  const status = method === 'CANCEL' ? 'CANCELLED' : 'CONFIRMED';
 
   const attendeeLines = attendees
     .filter((a) => a.email)
@@ -74,7 +77,7 @@ export function buildICS(
       ev.description ? `DESCRIPTION:${esc(ev.description)}` : '',
       `ORGANIZER;CN=${esc(organizer.name)}:mailto:${escEmail(organizer.email)}`,
       ...attendeeLines,
-      'STATUS:CONFIRMED',
+      `STATUS:${status}`,
       'TRANSP:OPAQUE',
       `SEQUENCE:${Number.isFinite(ev.sequence as number) ? ev.sequence : 0}`,
       'END:VEVENT',
