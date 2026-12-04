@@ -570,19 +570,24 @@ const App = () => {
   // Monta as opções do seletor de cliente do topo
   useEffect(() => {
     if (!currentUser) { setClientSwitchList([]); return; }
-    // SuperAdmin: "Consolidado Geral" + todos os clientes conhecidos
+    // Ordena clientes por NOME exibido (acentos/maiúsculas ignorados, pt-BR)
+    const byName = (a: any, b: any) => String(a?.name || '').localeCompare(String(b?.name || ''), 'pt-BR', { sensitivity: 'base' });
+    // SuperAdmin: "Consolidado Geral" (sempre no topo) + todos os clientes em ordem alfabética
     if (isSuper) {
-      const opts = [{ client_id: SUPER_ALL, name: 'Consolidado Geral' },
-        ...allClientsList.map((c: any) => ({ client_id: c.client_id, name: c.name || c.client_id }))];
-      setClientSwitchList(opts);
+      const clientes = allClientsList
+        .map((c: any) => ({ client_id: c.client_id, name: c.name || c.client_id }))
+        .sort(byName);
+      setClientSwitchList([{ client_id: SUPER_ALL, name: 'Consolidado Geral' }, ...clientes]);
       return;
     }
-    // Secretário/Admin/Conselheiro multi-empresa: cliente casa + secretary_clients
+    // Secretário/Admin/Conselheiro multi-empresa: cliente casa + secretary_clients (ordem alfabética)
     const sec = currentUser?.secretary_clients || [];
     if (sec.length === 0) { setClientSwitchList([]); return; }
     const ids = [...new Set([currentUser.client_id, ...sec])];
     supabase.from('clients').select('client_id, name').in('client_id', ids).then(({ data }) => {
-      setClientSwitchList(ids.map((id: string) => (data || []).find((c: any) => c.client_id === id) || { client_id: id, name: id }));
+      setClientSwitchList(ids
+        .map((id: string) => (data || []).find((c: any) => c.client_id === id) || { client_id: id, name: id })
+        .sort(byName));
     });
   }, [currentUser, isSuper, allClientsList]);
 
