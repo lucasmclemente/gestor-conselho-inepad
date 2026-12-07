@@ -103,6 +103,7 @@ const App = () => {
   const [extraDelibForm, setExtraDelibForm] = useState({ title: '', voters: [] as string[] });
   const [extraCreating, setExtraCreating] = useState(false);
   const [votingDelibId, setVotingDelibId] = useState<number | null>(null);
+  const [extraDelibFileUploading, setExtraDelibFileUploading] = useState(false); // upload de anexo em deliberação extraordinária
   const [sendingVoteInvites, setSendingVoteInvites] = useState(false);
   const [pendingVote, setPendingVote] = useState<{ meetingId: string; delibId: number | null } | null>(() => {
     try {
@@ -3077,6 +3078,45 @@ const App = () => {
     setMeetings((prev: any) => prev.map((m: any) => m.id === container.id ? { ...container, deliberacoes: newDelibs } : m));
     setVotingDelibId(null);
     addLog('Exclusão', 'Deliberação extraordinária removida.');
+  };
+
+  // Anexa/remove documento em uma deliberação EXTRAORDINÁRIA (visível aos votantes no app)
+  const uploadExtraDelibFile = async (delibId: number, file: File) => {
+    if (!canEdit || !file) return;
+    const container = findExtraContainer();
+    if (!container?.id) { alert('Crie a deliberação antes de anexar arquivos.'); return; }
+    const cid = activeClientId || currentUser?.client_id;
+    setExtraDelibFileUploading(true);
+    try {
+      const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const path = `deliberacoes/${cid}/${container.id}/${delibId}/${Date.now()}-${safe}`;
+      const { error: upErr } = await supabase.storage.from('meeting-files').upload(path, file, { upsert: true });
+      if (upErr) throw upErr;
+      const { data: signed } = await supabase.storage.from('meeting-files').createSignedUrl(path, 60 * 60 * 24 * 7);
+      const att = { name: file.name, url: signed?.signedUrl || '' };
+      const newDelibs = (container.deliberacoes || []).map((d: any) => d.id === delibId ? { ...d, attachments: [...(d.attachments || []), att] } : d);
+      const { error } = await supabase.from('meetings').update({ deliberacoes: newDelibs }).eq('id', container.id);
+      if (error) throw new Error(error.message);
+      setMeetings((prev: any) => prev.map((m: any) => m.id === container.id ? { ...container, deliberacoes: newDelibs } : m));
+      addLog('Deliberação', `Documento anexado à deliberação extraordinária — ${file.name}`);
+    } catch (e: any) { alert('Erro ao anexar arquivo: ' + (e?.message || e)); }
+    finally { setExtraDelibFileUploading(false); }
+  };
+
+  const removeExtraDelibFile = async (delibId: number, attIndex: number) => {
+    if (!canEdit) return;
+    if (!window.confirm('Remover este anexo da deliberação?')) return;
+    const container = findExtraContainer();
+    if (!container?.id) return;
+    const newDelibs = (container.deliberacoes || []).map((d: any) => {
+      if (d.id !== delibId) return d;
+      const atts = [...(d.attachments || [])];
+      atts.splice(attIndex, 1);
+      return { ...d, attachments: atts };
+    });
+    const { error } = await supabase.from('meetings').update({ deliberacoes: newDelibs }).eq('id', container.id);
+    if (error) { alert('Erro ao remover anexo: ' + error.message); return; }
+    setMeetings((prev: any) => prev.map((m: any) => m.id === container.id ? { ...container, deliberacoes: newDelibs } : m));
   };
 
   // Envia convite de voto por e-mail (magic link) aos votantes — reuniões e extraordinárias
@@ -7804,6 +7844,24 @@ const App = () => {
                       <option value="">+ Adicionar votante</option>
                       {availableToAdd.map((u: any) => <option key={u.id} value={u.name}>{u.name}</option>)}
                     </select>
+                  )}
+                </div>
+
+                {/* Documentos anexados à deliberação extraordinária (visíveis aos votantes no app) */}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Documentos</p>
+                  {(d.attachments || []).length === 0 && <p className="text-[10px] text-slate-300 italic">Nenhum documento anexado.</p>}
+                  {(d.attachments || []).map((att: any, ai: number) => (
+                    <div key={ai} className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-100 rounded-lg">
+                      <a href={att.url} target="_blank" rel="noreferrer" className="flex items-center gap-2 text-sm font-bold text-slate-700 italic truncate hover:text-amber-700"><FileText size={14} className="shrink-0 text-amber-600" /><span className="truncate">{att.name}</span></a>
+                      {canEdit && <button onClick={() => removeExtraDelibFile(d.id, ai)} className="text-slate-300 hover:text-red-500 shrink-0" title="Remover anexo"><X size={14} /></button>}
+                    </div>
+                  ))}
+                  {canEdit && (
+                    <label className={`mt-1 flex items-center justify-center gap-2 p-2.5 rounded-lg border border-dashed border-slate-300 text-[10px] font-bold uppercase tracking-widest cursor-pointer transition-all ${extraDelibFileUploading ? 'opacity-50 pointer-events-none' : 'text-slate-500 hover:border-amber-400 hover:text-amber-600'}`}>
+                      <Paperclip size={13} /> {extraDelibFileUploading ? 'Enviando…' : 'Anexar documento'}
+                      <input type="file" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) uploadExtraDelibFile(d.id, f); e.target.value = ''; }} />
+                    </label>
                   )}
                 </div>
               </div>
