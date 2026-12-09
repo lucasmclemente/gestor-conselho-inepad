@@ -1007,13 +1007,14 @@ const App = () => {
   const summarizeMaterials = async () => {
     if (!canEdit) return;
     if (!currentMeeting.id) return alert('Salve a reunião antes de resumir os materiais.');
-    const hasAny = (currentMeeting.pautas || []).some((p: any) => (p.materiais || []).length > 0);
-    if (!hasAny) return alert('Nenhuma pauta tem material anexado para resumir. Anexe PDFs/imagens nas pautas e tente de novo.');
+    const hasPautaMat = (currentMeeting.pautas || []).some((p: any) => (p.materiais || []).length > 0);
+    const hasGeneralMat = (currentMeeting.materiais || []).some((m: any) => !m?.consolidated);
+    if (!hasPautaMat && !hasGeneralMat) return alert('Nenhum material anexado (nas pautas ou na aba Materiais) para resumir. Anexe PDFs/imagens e tente de novo.');
     setSummarizingMaterials(true);
     try {
       const { data, error } = await supabase.functions.invoke('summarize-materials', { body: { meetingId: currentMeeting.id } });
       if (error || data?.error) throw new Error(error?.message || data?.error);
-      setSummaryReview({ brief: data.brief || '', items: data.summaries || [] });
+      setSummaryReview({ brief: data.brief || '', general: data.generalSummary || '', items: data.summaries || [] });
     } catch (e: any) { alert('Erro ao gerar resumos: ' + (e?.message || e)); }
     finally { setSummarizingMaterials(false); }
   };
@@ -1035,17 +1036,21 @@ const App = () => {
     const { error: e1 } = await supabase.from('meetings').update({ pautas: newPautas }).eq('id', currentMeeting.id);
     if (e1) { alert('Erro ao salvar resumos: ' + e1.message); return; }
     let updated: any = { ...currentMeeting, pautas: newPautas };
-    // 2) Resumo executivo (coluna ai_brief — pode faltar se a migração não rodou)
+    // 2) Resumo executivo + 3) resumo dos materiais gerais (colunas — podem faltar se a migração não rodou)
     const brief = String(summaryReview.brief || '').trim() || null;
     const { error: e2 } = await supabase.from('meetings').update({ ai_brief: brief }).eq('id', currentMeeting.id);
     if (!e2) updated = { ...updated, ai_brief: brief };
+    const general = String(summaryReview.general || '').trim() || null;
+    const { error: e3 } = await supabase.from('meetings').update({ ai_materials_summary: general }).eq('id', currentMeeting.id);
+    if (!e3) updated = { ...updated, ai_materials_summary: general };
     setCurrentMeeting(updated);
     setMeetings(prev => prev.map(m => m.id === updated.id ? updated : m));
     addLog('Resumo de Materiais (IA)', `Resumos salvos — ${currentMeeting.title}`);
     setSummaryReview(null);
-    alert('✅ Resumos salvos.' + (e2
-      ? '\n\n⚠️ O resumo executivo (topo) não foi salvo: falta a coluna "ai_brief" no banco. Rode a migração 20260783 que os resumos por pauta já funcionam.'
-      : ' Eles aparecem nas pautas e entram na próxima convocação.'));
+    const falhas = [e2 && 'ai_brief', e3 && 'ai_materials_summary'].filter(Boolean);
+    alert('✅ Resumos salvos.' + (falhas.length
+      ? `\n\n⚠️ Alguns resumos gerais não foram salvos (faltam colunas no banco: ${falhas.join(', ')}). Rode as migrações 20260783/20260784 — os resumos por pauta já funcionam.`
+      : ' Eles aparecem nas pautas e na convocação.'));
   };
 
   // Exclui um material — permitido só enquanto a ata não foi publicada
@@ -3931,6 +3936,12 @@ const App = () => {
                 {currentMeeting.ai_brief}
               </div>
             )}
+            {currentMeeting.ai_materials_summary && (
+              <div className="bg-amber-50 border border-amber-100 text-amber-800 rounded-lg p-4 text-xs leading-relaxed whitespace-pre-line">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-600 mb-1 flex items-center gap-1"><Sparkles size={11} /> Resumo dos materiais (IA)</p>
+                {currentMeeting.ai_materials_summary}
+              </div>
+            )}
             <div>
               <h4 className="text-xs font-extrabold text-slate-900 uppercase mb-3 border-l-4 border-amber-500 pl-2">Programação (Ordem do Dia)</h4>
               <div className="space-y-3">
@@ -5147,6 +5158,12 @@ const App = () => {
                     {tab === 'materiais' && (
                       <div className="bg-white p-8 rounded-xl border border-slate-200 shadow-sm animate-in fade-in space-y-6">
                         <div className="flex justify-between items-center mb-4 gap-2 flex-wrap"><h3 className="text-xs font-bold uppercase text-slate-600 tracking-widest flex items-center gap-2">Documentos <span className="bg-red-50 text-red-500 text-[8px] px-2 py-0.5 rounded-full border border-red-100">Somente Internos</span>{(currentMeeting.atas || []).length > 0 && <span className="bg-slate-100 text-slate-500 text-[8px] px-2 py-0.5 rounded-full border border-slate-200 inline-flex items-center gap-1"><Lock size={9} /> Bloqueado após a ata</span>}</h3>{canEdit && <div className="flex items-center gap-2 flex-wrap"><button onClick={genMaterialsBook} disabled={bookLoading} title="Gera um PDF único com todos os materiais (aba Materiais + pautas)" className="bg-slate-900 hover:bg-slate-800 text-amber-400 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><FileText size={14} /> {bookLoading ? 'Gerando...' : 'Caderno de Materiais (PDF)'}</button><button onClick={summarizeMaterials} disabled={summarizingMaterials} title="Gera um resumo por IA dos materiais de cada pauta (você revisa antes de salvar). Entra na convocação." className="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><Sparkles size={14} /> {summarizingMaterials ? 'Resumindo...' : 'Resumir materiais (IA)'}</button>{(currentMeeting.atas || []).length === 0 && <>{(currentMeeting.materiais || []).length > 0 && <button onClick={notifyMaterials} disabled={notifyingMaterials} className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><Bell size={14} /> {notifyingMaterials ? 'Enviando...' : 'Notificar participantes'}</button>}<button onClick={() => fileRef.current?.click()} className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all"><Upload size={14} /> Upload</button></>}</div>}</div>
+                        {currentMeeting.ai_materials_summary && (
+                          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-3.5 py-2.5 whitespace-pre-line leading-relaxed">
+                            <span className="text-[9px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-1 mb-0.5"><Sparkles size={11} /> Resumo dos materiais (IA)</span>
+                            {currentMeeting.ai_materials_summary}
+                          </div>
+                        )}
                         {(currentMeeting.materiais || []).length === 0 ? <p className="text-[11px] text-slate-400 italic">Nenhum material anexado.</p> : <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">{(currentMeeting.materiais || []).map((m: any, i: any) => (<div key={i} className="p-4 bg-white border border-slate-200 rounded-xl flex items-center gap-3 relative group"><FileText size={20} className="text-amber-600" /><div className="flex-1 truncate text-xs font-bold italic">{m.name}</div><button onClick={() => openMaterial(m)} className="text-slate-400 hover:text-amber-600" title="Abrir (PDF com marca d'água)"><ExternalLink size={14} /></button><button onClick={() => downloadMaterial(m)} disabled={downloadingAta} className="text-slate-400 hover:text-amber-600 disabled:opacity-50" title="Baixar (PDF com marca d'água)"><Download size={14} /></button>{canEdit && (currentMeeting.atas || []).length === 0 && <button onClick={() => deleteMaterial(i)} className="text-slate-300 hover:text-red-600 transition-colors" title="Excluir material"><Trash2 size={14} /></button>}</div>))}</div>}
                       </div>
                     )}
@@ -7819,6 +7836,10 @@ const App = () => {
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1"><Scale size={11} /> Resumo executivo da reunião</label>
                 <textarea rows={4} value={summaryReview.brief} onChange={e => setSummaryReview((r: any) => ({ ...r, brief: e.target.value }))} placeholder="Resumo geral (opcional)..." className="w-full p-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-amber-500 resize-none" />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1"><FileText size={11} /> Resumo dos materiais (aba Materiais)</label>
+                <textarea rows={4} value={summaryReview.general || ''} onChange={e => setSummaryReview((r: any) => ({ ...r, general: e.target.value }))} placeholder="Resumo dos materiais gerais (se houver)..." className="w-full p-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-amber-500 resize-none" />
               </div>
               {(summaryReview.items || []).length === 0 ? (
                 <p className="text-[11px] text-slate-400 italic">Nenhum resumo gerado.</p>

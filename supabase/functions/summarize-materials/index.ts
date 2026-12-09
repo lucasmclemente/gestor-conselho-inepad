@@ -30,7 +30,13 @@ REGRAS:
 - Destaque, quando houver: contexto, pontos de decisão, números/indicadores relevantes, riscos e recomendações.
 - Não emita parecer jurídico nem opinião; apenas resuma o que o documento traz.`
 
-const SYS_BRIEF = `Você é assistente de secretaria de um conselho. A partir dos resumos de cada pauta, escreva um RESUMO EXECUTIVO curto (3 a 5 bullets) com o que o conselheiro precisa saber antes da reunião. Impessoal e factual; não invente nada além do que os resumos trazem.`
+const SYS_BRIEF = `Você é assistente de secretaria de um conselho. A partir dos resumos a seguir, escreva um RESUMO EXECUTIVO curto (3 a 5 bullets) com o que o conselheiro precisa saber antes da reunião. Impessoal e factual; não invente nada além do que os resumos trazem.`
+
+const SYS_GERAL = `Você é assistente de secretaria de um conselho deliberativo. Resuma, de forma OBJETIVA, IMPESSOAL e FACTUAL, os materiais GERAIS da reunião (não vinculados a uma pauta específica), para que o conselheiro chegue preparado.
+REGRAS:
+- Baseie-se SOMENTE nos materiais anexados. Se algo não constar, NÃO invente.
+- 5 a 10 linhas (pode usar bullets curtos). Destaque contexto, números/indicadores relevantes, pontos de atenção e recomendações quando houver.
+- Não emita parecer jurídico nem opinião; apenas resuma o que os documentos trazem.`
 
 serve(async (req) => {
   const c = cors(req)
@@ -139,12 +145,34 @@ serve(async (req) => {
       }
     }
 
-    // Resumo executivo (brief) a partir dos resumos de pauta
+    // Resumo dos materiais da ABA GERAL (meeting.materiais, exceto cadernos consolidados)
+    let generalSummary = ''
+    const gmats = (Array.isArray(meeting.materiais) ? meeting.materiais : []).filter((m: any) => !m?.consolidated)
+    if (gmats.length > 0) {
+      const blocks: any[] = []
+      for (const mat of gmats.slice(0, MAX_FILES_PER_PAUTA)) {
+        if (filesUsed >= MAX_FILES_TOTAL) break
+        const p = pathOf(mat?.url)
+        if (!p || !mat?.name) continue
+        const blk = await uploadBlock(mat.name, p)
+        if (blk) { blocks.push(blk); filesUsed++ }
+      }
+      if (blocks.length > 0) {
+        try {
+          const r = await callClaude(SYS_GERAL, [...blocks, { type: 'text', text: 'Resuma o(s) material(is) geral(is) desta reunião anexado(s).' }], 1000)
+          inTok += r.inTok; outTok += r.outTok
+          generalSummary = r.text
+        } catch (_) { /* materiais gerais são opcionais */ }
+      }
+    }
+
+    // Resumo executivo (brief) a partir dos resumos de pauta + materiais gerais
     let brief = ''
-    if (summaries.length > 0) {
+    if (summaries.length > 0 || generalSummary) {
       try {
-        const lista = summaries.map(s => `PAUTA: ${s.title}\n${s.summary}`).join('\n\n')
-        const r = await callClaude(SYS_BRIEF, [{ type: 'text', text: lista }], 600)
+        const partes = summaries.map(s => `PAUTA: ${s.title}\n${s.summary}`)
+        if (generalSummary) partes.unshift(`MATERIAIS GERAIS:\n${generalSummary}`)
+        const r = await callClaude(SYS_BRIEF, [{ type: 'text', text: partes.join('\n\n') }], 600)
         inTok += r.inTok; outTok += r.outTok
         brief = r.text
       } catch (_) { /* brief é opcional */ }
@@ -154,8 +182,8 @@ serve(async (req) => {
     try { await admin.from('ai_usage').insert([{ client_id: cid, feature: 'resumo_materiais', model: MODEL, input_tokens: inTok, output_tokens: outTok, cost_usd: costUsd }]) } catch (_) { /* silencioso */ }
     try { await admin.from('audit_logs').insert([{ username: (user.user_metadata as any)?.name || user.email || 'Sistema', action: 'Resumo de Materiais (IA)', details: `Gerados ${summaries.length} resumo(s) para "${meeting.title}".`, client_id: cid }]) } catch (_) { /* silencioso */ }
 
-    if (summaries.length === 0) return json({ error: 'Nenhuma pauta com material resumível (PDF ou imagem) foi encontrada nesta reunião.' }, 400)
-    return json({ summaries, brief, usage: { input_tokens: inTok, output_tokens: outTok, cost_usd: costUsd } })
+    if (summaries.length === 0 && !generalSummary) return json({ error: 'Nenhum material resumível (PDF ou imagem) foi encontrado nas pautas ou na aba Materiais.' }, 400)
+    return json({ summaries, generalSummary, brief, usage: { input_tokens: inTok, output_tokens: outTok, cost_usd: costUsd } })
   } catch (e: any) {
     return json({ error: String(e?.message || e) }, 500)
   }
