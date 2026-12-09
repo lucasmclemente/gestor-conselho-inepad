@@ -130,11 +130,16 @@ serve(async (req) => {
             <span style="color: #64748b; font-weight: bold;">${i + 1}.</span>
             <strong style="color: #1e293b;">${escapeHtml(p.title)}</strong>
             <br/><small style="color: #94a3b8;">Responsável: ${escapeHtml(p.resp || 'N/D')} | 🕐 ${escapeHtml(p._start || '')}–${escapeHtml(p._end || '')} (${escapeHtml(String(p.dur))}min)</small>
+            ${p.ai_summary ? `<div style="margin-top: 8px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 13px; color: #92400e; line-height: 1.5;"><strong style="font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: #b45309;">✦ Resumo (IA)</strong><br/>${escapeHtml(String(p.ai_summary)).replace(/\n/g, '<br/>')}</div>` : ''}
           </div>
         `).join('')
         : `<p style="color: #94a3b8; font-style: italic;">${escapeHtml(emptyMsg)}</p>`
     const scheduledPautas = pautaSchedule(meetingData.pautas, meetingData.time)
     const pautasHtml = renderPautas(scheduledPautas, 'Nenhuma pauta definida para esta sessão.')
+    // Resumo executivo por IA (opcional) — só no e-mail interno (agenda completa)
+    const briefHtml = meetingData.ai_brief
+      ? `<div style="margin: 25px 0 0 0; padding: 16px 18px; background: #0f172a; border-radius: 10px; color: #e2e8f0; font-size: 13px; line-height: 1.6;"><div style="font-size: 10px; text-transform: uppercase; letter-spacing: 1.5px; color: #f59e0b; font-weight: bold; margin-bottom: 8px;">✦ Resumo executivo (IA)</div>${escapeHtml(String(meetingData.ai_brief)).replace(/\n/g, '<br/>')}</div>`
+      : ''
 
     // Geramos o HTML dos Materiais (se houver)
     const materiaisHtml = meetingData.materiais && meetingData.materiais.length > 0
@@ -176,7 +181,7 @@ serve(async (req) => {
       }]
     }
 
-    const buildEmailBody = (pautas: string) => `
+    const buildEmailBody = (pautas: string, brief = '') => `
           <div style="font-family: sans-serif; max-width: 600px; margin: auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
             <div style="background: #0f172a; padding: 30px; text-align: center;">
               <img src="https://app.boardplan.com.br/boardplan-logo-email.png" style="height: 40px;" />
@@ -196,6 +201,8 @@ serve(async (req) => {
                 </div>
               </div>
 
+              ${brief}
+
               <h4 style="text-transform: uppercase; font-size: 12px; color: #64748b; border-bottom: 1px solid #f1f5f9; padding-bottom: 5px; margin-top: 30px;">Ordem do Dia</h4>
               ${pautas}
 
@@ -209,7 +216,7 @@ serve(async (req) => {
           </div>
         `
 
-    const sendEmail = (to: string[], pautas: string, attendeeEmails: string[]) => {
+    const sendEmail = (to: string[], pautas: string, attendeeEmails: string[], brief = '') => {
       const attachments = buildIcsAttachments(attendeeEmails)
       return fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -220,7 +227,7 @@ serve(async (req) => {
           reply_to: organizer.email,
           subject: `CONVOCAÇÃO OFICIAL: ${String(meetingData.title || 'Reunião do Conselho').replace(/[\r\n\t]+/g, ' ').trim()}`,
           ...(attachments ? { attachments } : {}),
-          html: buildEmailBody(pautas),
+          html: buildEmailBody(pautas, brief),
         }),
       })
     }
@@ -240,7 +247,7 @@ serve(async (req) => {
     const internal = (recipients || []).filter((e: string) => !isReduced(e))
 
     const sends: Promise<any>[] = []
-    if (internal.length > 0) sends.push(sendEmail(internal, pautasHtml, internal))
+    if (internal.length > 0) sends.push(sendEmail(internal, pautasHtml, internal, briefHtml))
     for (const email of reduced) {
       const p = byEmail.get(String(email).toLowerCase())
       const mine = scheduledPautas.filter((pt: any) => norm(pt.resp) === norm(p?.name))

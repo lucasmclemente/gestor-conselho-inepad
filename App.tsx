@@ -119,6 +119,8 @@ const App = () => {
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [notifyingMaterials, setNotifyingMaterials] = useState(false);
   const [bookLoading, setBookLoading] = useState(false);
+  const [summarizingMaterials, setSummarizingMaterials] = useState(false);
+  const [summaryReview, setSummaryReview] = useState<any>(null); // { brief, items: [{index, uid, title, summary}] }
 
   const fileRef = useRef<HTMLInputElement>(null);
   const ataRef = useRef<HTMLInputElement>(null);
@@ -1000,6 +1002,45 @@ const App = () => {
       alert(`✅ Caderno de Materiais gerado com ${data.included} documento(s) e salvo na aba Materiais.${notify ? `\n📧 Enviado a ${data.emailed} conselheiro(s).` : ''}${skippedMsg}`);
     } catch (e: any) { alert('Erro ao gerar o caderno: ' + (e?.message || e)); }
     finally { setBookLoading(false); }
+  };
+
+  // Resumo de materiais por IA (Haiku): gera um resumo por pauta + brief; a secretária revisa e salva.
+  const summarizeMaterials = async () => {
+    if (!canEdit) return;
+    if (!currentMeeting.id) return alert('Salve a reunião antes de resumir os materiais.');
+    const hasAny = (currentMeeting.pautas || []).some((p: any) => (p.materiais || []).length > 0);
+    if (!hasAny) return alert('Nenhuma pauta tem material anexado para resumir. Anexe PDFs/imagens nas pautas e tente de novo.');
+    setSummarizingMaterials(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('summarize-materials', { body: { meetingId: currentMeeting.id } });
+      if (error || data?.error) throw new Error(error?.message || data?.error);
+      setSummaryReview({ brief: data.brief || '', items: data.summaries || [] });
+    } catch (e: any) { alert('Erro ao gerar resumos: ' + (e?.message || e)); }
+    finally { setSummarizingMaterials(false); }
+  };
+
+  // Salva os resumos revisados em pautas[i].ai_summary e meeting.ai_brief (sem migração — jsonb)
+  const saveSummaryReview = async () => {
+    if (!summaryReview || !currentMeeting.id) return;
+    const items = summaryReview.items || [];
+    const now = new Date().toISOString();
+    const byUid = new Map(items.filter((it: any) => it.uid).map((it: any) => [it.uid, it]));
+    const byIndex = new Map(items.map((it: any) => [it.index, it]));
+    const newPautas = (currentMeeting.pautas || []).map((p: any, i: number) => {
+      const it: any = (p.uid && byUid.get(p.uid)) || byIndex.get(i);
+      if (!it) return p;
+      const txt = String(it.summary || '').trim();
+      return { ...p, ai_summary: txt || undefined, ai_summary_at: txt ? now : undefined };
+    });
+    const patch: any = { pautas: newPautas, ai_brief: String(summaryReview.brief || '').trim() || null };
+    const { error } = await supabase.from('meetings').update(patch).eq('id', currentMeeting.id);
+    if (error) { alert('Erro ao salvar resumos: ' + error.message); return; }
+    const updated = { ...currentMeeting, ...patch };
+    setCurrentMeeting(updated);
+    setMeetings(prev => prev.map(m => m.id === updated.id ? updated : m));
+    addLog('Resumo de Materiais (IA)', `Resumos salvos — ${currentMeeting.title}`);
+    setSummaryReview(null);
+    alert('✅ Resumos salvos. Eles aparecem nas pautas e entram na próxima convocação.');
   };
 
   // Exclui um material — permitido só enquanto a ata não foi publicada
@@ -5122,7 +5163,7 @@ const App = () => {
 
                     {tab === 'materiais' && (
                       <div className="bg-white p-8 rounded-xl border border-slate-200 shadow-sm animate-in fade-in space-y-6">
-                        <div className="flex justify-between items-center mb-4 gap-2 flex-wrap"><h3 className="text-xs font-bold uppercase text-slate-600 tracking-widest flex items-center gap-2">Documentos <span className="bg-red-50 text-red-500 text-[8px] px-2 py-0.5 rounded-full border border-red-100">Somente Internos</span>{(currentMeeting.atas || []).length > 0 && <span className="bg-slate-100 text-slate-500 text-[8px] px-2 py-0.5 rounded-full border border-slate-200 inline-flex items-center gap-1"><Lock size={9} /> Bloqueado após a ata</span>}</h3>{canEdit && <div className="flex items-center gap-2 flex-wrap"><button onClick={genMaterialsBook} disabled={bookLoading} title="Gera um PDF único com todos os materiais (aba Materiais + pautas)" className="bg-slate-900 hover:bg-slate-800 text-amber-400 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><FileText size={14} /> {bookLoading ? 'Gerando...' : 'Caderno de Materiais (PDF)'}</button>{(currentMeeting.atas || []).length === 0 && <>{(currentMeeting.materiais || []).length > 0 && <button onClick={notifyMaterials} disabled={notifyingMaterials} className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><Bell size={14} /> {notifyingMaterials ? 'Enviando...' : 'Notificar participantes'}</button>}<button onClick={() => fileRef.current?.click()} className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all"><Upload size={14} /> Upload</button></>}</div>}</div>
+                        <div className="flex justify-between items-center mb-4 gap-2 flex-wrap"><h3 className="text-xs font-bold uppercase text-slate-600 tracking-widest flex items-center gap-2">Documentos <span className="bg-red-50 text-red-500 text-[8px] px-2 py-0.5 rounded-full border border-red-100">Somente Internos</span>{(currentMeeting.atas || []).length > 0 && <span className="bg-slate-100 text-slate-500 text-[8px] px-2 py-0.5 rounded-full border border-slate-200 inline-flex items-center gap-1"><Lock size={9} /> Bloqueado após a ata</span>}</h3>{canEdit && <div className="flex items-center gap-2 flex-wrap"><button onClick={genMaterialsBook} disabled={bookLoading} title="Gera um PDF único com todos os materiais (aba Materiais + pautas)" className="bg-slate-900 hover:bg-slate-800 text-amber-400 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><FileText size={14} /> {bookLoading ? 'Gerando...' : 'Caderno de Materiais (PDF)'}</button><button onClick={summarizeMaterials} disabled={summarizingMaterials} title="Gera um resumo por IA dos materiais de cada pauta (você revisa antes de salvar). Entra na convocação." className="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><Sparkles size={14} /> {summarizingMaterials ? 'Resumindo...' : 'Resumir materiais (IA)'}</button>{(currentMeeting.atas || []).length === 0 && <>{(currentMeeting.materiais || []).length > 0 && <button onClick={notifyMaterials} disabled={notifyingMaterials} className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all shadow-sm disabled:opacity-50"><Bell size={14} /> {notifyingMaterials ? 'Enviando...' : 'Notificar participantes'}</button>}<button onClick={() => fileRef.current?.click()} className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2 rounded-lg text-[10px] font-bold uppercase flex items-center gap-2 transition-all"><Upload size={14} /> Upload</button></>}</div>}</div>
                         {(currentMeeting.materiais || []).length === 0 ? <p className="text-[11px] text-slate-400 italic">Nenhum material anexado.</p> : <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">{(currentMeeting.materiais || []).map((m: any, i: any) => (<div key={i} className="p-4 bg-white border border-slate-200 rounded-xl flex items-center gap-3 relative group"><FileText size={20} className="text-amber-600" /><div className="flex-1 truncate text-xs font-bold italic">{m.name}</div><button onClick={() => openMaterial(m)} className="text-slate-400 hover:text-amber-600" title="Abrir (PDF com marca d'água)"><ExternalLink size={14} /></button><button onClick={() => downloadMaterial(m)} disabled={downloadingAta} className="text-slate-400 hover:text-amber-600 disabled:opacity-50" title="Baixar (PDF com marca d'água)"><Download size={14} /></button>{canEdit && (currentMeeting.atas || []).length === 0 && <button onClick={() => deleteMaterial(i)} className="text-slate-300 hover:text-red-600 transition-colors" title="Excluir material"><Trash2 size={14} /></button>}</div>))}</div>}
                       </div>
                     )}
@@ -7820,6 +7861,40 @@ const App = () => {
           </div>
         </div>
       )}
+      {/* Modal: revisar resumos de materiais por IA */}
+      {summaryReview && (
+        <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-md z-[100] flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95">
+            <div className="p-6 border-b flex justify-between items-center bg-slate-50">
+              <div>
+                <h3 className="text-xl font-bold text-slate-800 italic flex items-center gap-2"><Sparkles size={20} className="text-amber-600" /> Resumos de materiais (IA)</h3>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Revise e edite antes de salvar · entram na convocação</p>
+              </div>
+              <button onClick={() => setSummaryReview(null)} className="p-2 hover:bg-slate-200 rounded-full text-slate-400"><X size={20} /></button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-5 bg-slate-50/30">
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1"><Scale size={11} /> Resumo executivo da reunião</label>
+                <textarea rows={4} value={summaryReview.brief} onChange={e => setSummaryReview((r: any) => ({ ...r, brief: e.target.value }))} placeholder="Resumo geral (opcional)..." className="w-full p-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-amber-500 resize-none" />
+              </div>
+              {(summaryReview.items || []).length === 0 ? (
+                <p className="text-[11px] text-slate-400 italic">Nenhum resumo gerado.</p>
+              ) : (summaryReview.items || []).map((it: any, k: number) => (
+                <div key={k} className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest truncate">Pauta — {it.title || '(sem título)'}</label>
+                  <textarea rows={5} value={it.summary} onChange={e => setSummaryReview((r: any) => ({ ...r, items: r.items.map((x: any, j: number) => j === k ? { ...x, summary: e.target.value } : x) }))} className="w-full p-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-amber-500 resize-none" />
+                </div>
+              ))}
+              <p className="text-[10px] text-slate-400 leading-relaxed">Os resumos foram gerados com IA a partir dos materiais anexados às pautas. Revise com atenção — a IA pode cometer erros. Ao salvar, eles aparecem nas pautas e no e-mail de convocação.</p>
+            </div>
+            <div className="p-6 border-t bg-white flex gap-3">
+              <button onClick={() => setSummaryReview(null)} className="flex-1 border border-slate-200 text-slate-600 py-3 rounded-xl font-bold uppercase text-[10px] tracking-[2px] hover:bg-slate-50">Descartar</button>
+              <button onClick={saveSummaryReview} className="flex-[2] bg-amber-600 text-white py-3 rounded-xl font-bold uppercase text-[10px] tracking-[2px] flex items-center justify-center gap-2 hover:bg-amber-700 shadow-xl"><Check size={16} /> Salvar resumos</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal: criar deliberação extraordinária */}
       {isExtraDelibOpen && (
         <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-md z-[100] flex items-center justify-center p-4">
