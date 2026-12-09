@@ -3979,7 +3979,7 @@ const App = () => {
                         <span className="text-slate-700 font-bold italic">{i + 1}. {p.title}</span>
                         <span className="text-slate-400 font-bold uppercase shrink-0 ml-2">{pautaTimes[i] ? `${pautaTimes[i].start}–${pautaTimes[i].end} · ` : ''}{p.dur} min</span>
                       </div>
-                      {p.ai_summary && <div className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-md px-2.5 py-1.5 whitespace-pre-line leading-snug"><span className="text-[9px] font-bold uppercase tracking-wider text-amber-600">✦ Resumo (IA)</span><br />{p.ai_summary}</div>}
+                      {p.ai_summary && <div className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-md px-2.5 py-1.5 whitespace-pre-line leading-snug"><span className="text-[9px] font-bold uppercase tracking-wider text-amber-600">✦ Resumo do material (IA)</span><br />{p.ai_summary}</div>}
                     </div>
                   ))}
               </div>
@@ -4973,7 +4973,7 @@ const App = () => {
                                     )}
                                     {p.ai_summary && (
                                       <div className="mt-2 text-[10px] text-amber-800 bg-amber-50/70 border border-amber-100 rounded-md px-2.5 py-1.5 whitespace-pre-wrap font-normal not-italic leading-relaxed">
-                                        <span className="text-[9px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-1 mb-0.5"><Sparkles size={10} /> Resumo (IA)</span>
+                                        <span className="text-[9px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-1 mb-0.5"><Sparkles size={10} /> Resumo do material (IA)</span>
                                         {p.ai_summary}
                                       </div>
                                     )}

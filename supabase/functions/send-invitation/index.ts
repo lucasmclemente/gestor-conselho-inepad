@@ -130,7 +130,7 @@ serve(async (req) => {
             <span style="color: #64748b; font-weight: bold;">${i + 1}.</span>
             <strong style="color: #1e293b;">${escapeHtml(p.title)}</strong>
             <br/><small style="color: #94a3b8;">Responsável: ${escapeHtml(p.resp || 'N/D')} | 🕐 ${escapeHtml(p._start || '')}–${escapeHtml(p._end || '')} (${escapeHtml(String(p.dur))}min)</small>
-            ${p.ai_summary ? `<div style="margin-top: 8px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 13px; color: #92400e; line-height: 1.5;"><strong style="font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: #b45309;">✦ Resumo (IA)</strong><br/>${escapeHtml(String(p.ai_summary)).replace(/\n/g, '<br/>')}</div>` : ''}
+            ${p.ai_summary ? `<div style="margin-top: 8px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 13px; color: #92400e; line-height: 1.5;"><strong style="font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: #b45309;">✦ Resumo do material (IA)</strong><br/>${escapeHtml(String(p.ai_summary)).replace(/\n/g, '<br/>')}</div>` : ''}
           </div>
         `).join('')
         : `<p style="color: #94a3b8; font-style: italic;">${escapeHtml(emptyMsg)}</p>`
