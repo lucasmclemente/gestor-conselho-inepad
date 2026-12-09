@@ -1031,15 +1031,21 @@ const App = () => {
       const txt = String(it.summary || '').trim();
       return { ...p, ai_summary: txt || undefined, ai_summary_at: txt ? now : undefined };
     });
-    const patch: any = { pautas: newPautas, ai_brief: String(summaryReview.brief || '').trim() || null };
-    const { error } = await supabase.from('meetings').update(patch).eq('id', currentMeeting.id);
-    if (error) { alert('Erro ao salvar resumos: ' + error.message); return; }
-    const updated = { ...currentMeeting, ...patch };
+    // 1) Resumos por pauta (jsonb — sempre funciona)
+    const { error: e1 } = await supabase.from('meetings').update({ pautas: newPautas }).eq('id', currentMeeting.id);
+    if (e1) { alert('Erro ao salvar resumos: ' + e1.message); return; }
+    let updated: any = { ...currentMeeting, pautas: newPautas };
+    // 2) Resumo executivo (coluna ai_brief — pode faltar se a migração não rodou)
+    const brief = String(summaryReview.brief || '').trim() || null;
+    const { error: e2 } = await supabase.from('meetings').update({ ai_brief: brief }).eq('id', currentMeeting.id);
+    if (!e2) updated = { ...updated, ai_brief: brief };
     setCurrentMeeting(updated);
     setMeetings(prev => prev.map(m => m.id === updated.id ? updated : m));
     addLog('Resumo de Materiais (IA)', `Resumos salvos — ${currentMeeting.title}`);
     setSummaryReview(null);
-    alert('✅ Resumos salvos. Eles aparecem nas pautas e entram na próxima convocação.');
+    alert('✅ Resumos salvos.' + (e2
+      ? '\n\n⚠️ O resumo executivo (topo) não foi salvo: falta a coluna "ai_brief" no banco. Rode a migração 20260783 que os resumos por pauta já funcionam.'
+      : ' Eles aparecem nas pautas e entram na próxima convocação.'));
   };
 
   // Exclui um material — permitido só enquanto a ata não foi publicada
@@ -3919,14 +3925,23 @@ const App = () => {
                 <p className="text-sm font-bold text-slate-800">{currentMeeting.type}</p>
               </div>
             </div>
+            {currentMeeting.ai_brief && (
+              <div className="bg-slate-900 text-slate-200 rounded-lg p-4 text-xs leading-relaxed whitespace-pre-line">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-1 flex items-center gap-1"><Sparkles size={11} /> Resumo executivo (IA)</p>
+                {currentMeeting.ai_brief}
+              </div>
+            )}
             <div>
               <h4 className="text-xs font-extrabold text-slate-900 uppercase mb-3 border-l-4 border-amber-500 pl-2">Programação (Ordem do Dia)</h4>
               <div className="space-y-3">
                 {(!currentMeeting.pautas || currentMeeting.pautas.length === 0) ? <p className="text-xs text-slate-400 italic">Nenhuma pauta definida.</p> :
                   currentMeeting.pautas.map((p: any, i: number) => (
-                    <div key={i} className="flex justify-between text-xs border-b border-slate-50 pb-2">
-                      <span className="text-slate-700 font-bold italic">{i + 1}. {p.title}</span>
-                      <span className="text-slate-400 font-bold uppercase shrink-0 ml-2">{pautaTimes[i] ? `${pautaTimes[i].start}–${pautaTimes[i].end} · ` : ''}{p.dur} min</span>
+                    <div key={i} className="border-b border-slate-50 pb-2">
+                      <div className="flex justify-between text-xs">
+                        <span className="text-slate-700 font-bold italic">{i + 1}. {p.title}</span>
+                        <span className="text-slate-400 font-bold uppercase shrink-0 ml-2">{pautaTimes[i] ? `${pautaTimes[i].start}–${pautaTimes[i].end} · ` : ''}{p.dur} min</span>
+                      </div>
+                      {p.ai_summary && <div className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-md px-2.5 py-1.5 whitespace-pre-line leading-snug"><span className="text-[9px] font-bold uppercase tracking-wider text-amber-600">✦ Resumo (IA)</span><br />{p.ai_summary}</div>}
                     </div>
                   ))}
               </div>
@@ -4916,6 +4931,12 @@ const App = () => {
                                         {(p.materiais || []).map((mat: any, mi: number) => (
                                           <button key={mi} onClick={() => openAtaUrl(mat.url)} className="inline-flex items-center gap-1 text-[9px] font-bold text-slate-600 hover:text-amber-600 bg-slate-50 border border-slate-200 rounded px-2 py-1 not-italic transition-colors" title={mat.name}><Paperclip size={10} /> <span className="max-w-[140px] truncate">{mat.name}</span></button>
                                         ))}
+                                      </div>
+                                    )}
+                                    {p.ai_summary && (
+                                      <div className="mt-2 text-[10px] text-amber-800 bg-amber-50/70 border border-amber-100 rounded-md px-2.5 py-1.5 whitespace-pre-wrap font-normal not-italic leading-relaxed">
+                                        <span className="text-[9px] font-bold uppercase tracking-wider text-amber-600 flex items-center gap-1 mb-0.5"><Sparkles size={10} /> Resumo (IA)</span>
+                                        {p.ai_summary}
                                       </div>
                                     )}
                                     {t !== 'intervalo' && !isSessionActive && (canEdit || currentUser?.name === p.resp) && (
