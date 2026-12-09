@@ -553,3 +553,8 @@ entrypoint = "./functions/titular-request/index.ts"
 enabled = true
 verify_jwt = true
 import_map = "./functions/cancel-meeting-invite/deno.json"
+
+[functions.summarize-materials]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/summarize-materials/index.ts"
