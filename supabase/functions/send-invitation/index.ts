@@ -140,6 +140,9 @@ serve(async (req) => {
     const briefHtml = meetingData.ai_brief
       ? `<div style="margin: 25px 0 0 0; padding: 16px 18px; background: #0f172a; border-radius: 10px; color: #e2e8f0; font-size: 13px; line-height: 1.6;"><div style="font-size: 10px; text-transform: uppercase; letter-spacing: 1.5px; color: #f59e0b; font-weight: bold; margin-bottom: 8px;">✦ Resumo executivo (IA)</div>${escapeHtml(String(meetingData.ai_brief)).replace(/\n/g, '<br/>')}</div>`
       : ''
+    const materialsSummaryHtml = meetingData.ai_materials_summary
+      ? `<div style="margin: 14px 0 0 0; padding: 14px 16px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; color: #92400e; font-size: 13px; line-height: 1.6;"><div style="font-size: 10px; text-transform: uppercase; letter-spacing: 1.5px; color: #b45309; font-weight: bold; margin-bottom: 8px;">✦ Resumo dos materiais (IA)</div>${escapeHtml(String(meetingData.ai_materials_summary)).replace(/\n/g, '<br/>')}</div>`
+      : ''
 
     // Geramos o HTML dos Materiais (se houver)
     const materiaisHtml = meetingData.materiais && meetingData.materiais.length > 0
@@ -247,7 +250,7 @@ serve(async (req) => {
     const internal = (recipients || []).filter((e: string) => !isReduced(e))
 
     const sends: Promise<any>[] = []
-    if (internal.length > 0) sends.push(sendEmail(internal, pautasHtml, internal, briefHtml))
+    if (internal.length > 0) sends.push(sendEmail(internal, pautasHtml, internal, briefHtml + materialsSummaryHtml))
     for (const email of reduced) {
       const p = byEmail.get(String(email).toLowerCase())
       const mine = scheduledPautas.filter((pt: any) => norm(pt.resp) === norm(p?.name))
