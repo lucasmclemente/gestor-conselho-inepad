@@ -47,7 +47,8 @@ const App = () => {
     try { return new URLSearchParams(window.location.search).get('pautamat'); } catch { return null; }
   });
   const [ataToken] = useState<string | null>(() => {
-    try { return new URLSearchParams(window.location.search).get('atatoken'); } catch { return null; }
+    // ?atatoken= (link do e-mail) ou ?ata= (link do template de WhatsApp) — mesmo token assinado
+    try { const q = new URLSearchParams(window.location.search); return q.get('atatoken') || q.get('ata'); } catch { return null; }
   });
   const [sealCode] = useState<string | null>(() => {
     try { return new URLSearchParams(window.location.search).get('selo'); } catch { return null; }

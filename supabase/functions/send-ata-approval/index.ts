@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
 import { safeAppOrigin } from "../_shared/appOrigin.ts"
 import { signToken } from "../_shared/votetoken.ts"
+import { notifyWhatsappMany, waVar, waDate, type WaRecipient } from "../_shared/notifyWhatsapp.ts"
 
 const ALLOWED_ORIGINS = ['https://conselho.inepadconsulting.com', 'https://app.boardplan.com.br', 'http://localhost:3000']
 function cors(req: Request): Record<string, string> {
@@ -66,7 +67,7 @@ serve(async (req) => {
     const SECRET = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     const admin = createClient(Deno.env.get('SUPABASE_URL') ?? '', SECRET, { auth: { autoRefreshToken: false, persistSession: false } })
 
-    const { data: meeting, error: mErr } = await admin.from('meetings').select('id, title, client_id, atas, participants').eq('id', meetingId).maybeSingle()
+    const { data: meeting, error: mErr } = await admin.from('meetings').select('id, title, date, client_id, atas, participants').eq('id', meetingId).maybeSingle()
     if (mErr) throw new Error(mErr.message)
     if (!meeting) return json({ error: 'Reunião não encontrada.' }, 404)
     if (!isSuper && (!hasClientAccess(meeting.client_id) || !WRITER_ROLES.includes(effRoleFor(meeting.client_id)))) return json({ error: 'Sem permissão.' }, 403)
@@ -112,9 +113,17 @@ serve(async (req) => {
 
     let sent = 0
     const skipped: string[] = []
+    const waRecipients: WaRecipient[] = []
     for (const p of recipients) {
       const token = await signToken({ m: meetingId, a: ata.id, v: p.name, e: p.email, exp, k: 'ata' })
       const approveUrl = `${origin}/?atatoken=${encodeURIComponent(token)}`
+      // WhatsApp (aditivo): mesmo token; o template abre https://app.boardplan.com.br/?ata=<token>
+      waRecipients.push({
+        email: p.email,
+        variables: isReminder
+          ? { '1': waVar(meeting.title || 'Reunião do Conselho'), '2': token }
+          : { '1': waVar(meeting.title || 'Reunião do Conselho'), '2': waDate(meeting.date), '3': token },
+      })
       if (RESEND_API_KEY) {
         await fetch('https://api.resend.com/emails', {
           method: 'POST',
@@ -130,7 +139,14 @@ serve(async (req) => {
       } else { skipped.push(p.name) }
     }
 
-    return json({ success: true, sent, skipped, ataId: ata.id, approvers: ata.approvers })
+    const whatsapp = await notifyWhatsappMany(admin, {
+      clientId: meeting.client_id,
+      meetingId: meeting.id,
+      template: isReminder ? 'aprovacao_pendente' : 'ata_publicada',
+      recipients: waRecipients,
+    })
+
+    return json({ success: true, sent, skipped, ataId: ata.id, approvers: ata.approvers, whatsapp })
   } catch (e: any) {
     return json({ error: e.message }, 400)
   }

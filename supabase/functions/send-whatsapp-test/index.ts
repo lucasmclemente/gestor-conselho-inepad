@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { sendText, sendTemplate } from "../_shared/whatsapp.ts";
+import { WHATSAPP_TEST_TEMPLATE } from "../_shared/whatsappTemplates.ts";
 
 // Disparo manual de um WhatsApp de teste para um número (teste do admin).
 // Valida os secrets da Twilio (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN) e o
@@ -41,8 +42,8 @@ serve(async (req) => {
     if (typeof body === 'string' && body.trim()) {
       r = await sendText({ to: String(to), body: body.trim() });
     } else {
-      const cs = (typeof contentSid === 'string' && contentSid) ? contentSid : 'HXb5b62575e6e4ff6129ad7c8efe1f983e';
-      const vars = (variables && typeof variables === 'object') ? variables : { '1': '26/11', '2': '15h' };
+      const cs = (typeof contentSid === 'string' && contentSid) ? contentSid : WHATSAPP_TEST_TEMPLATE;
+      const vars = (variables && typeof variables === 'object') ? variables : {};
       r = await sendTemplate({ to: String(to), contentSid: cs, variables: vars });
     }
 
