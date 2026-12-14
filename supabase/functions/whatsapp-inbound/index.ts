@@ -68,17 +68,18 @@ const textOf = (msg: any) => (Array.isArray(msg?.content) ? msg.content : []).fi
 // (Basic auth) e transcrevemos no OpenAI Whisper (pt-BR). O texto vira a "mensagem"
 // do conselheiro — toda a lógica (perguntar/concluir/memória) passa a valer por voz.
 const AUDIO_MAX_BYTES = 16 * 1024 * 1024
-async function transcribeAudio(mediaUrl: string, mime: string): Promise<{ text: string; seconds: number } | null> {
+async function transcribeAudio(mediaUrl: string, mime: string): Promise<{ text?: string; seconds?: number; error?: string }> {
   try {
     const OAI = Deno.env.get('OPENAI_API_KEY') || ''
-    if (!OAI) return null
+    if (!OAI) return { error: 'sem OPENAI_API_KEY' }
     const SID = Deno.env.get('TWILIO_ACCOUNT_SID') || ''
     const TOK = Deno.env.get('TWILIO_AUTH_TOKEN') || ''
     // A Twilio redireciona (307) p/ um link temporário; fetch segue e remove o Authorization no cross-origin.
     const media = await fetch(mediaUrl, { headers: { Authorization: 'Basic ' + btoa(`${SID}:${TOK}`) } })
-    if (!media.ok) return null
+    if (!media.ok) return { error: `midia Twilio HTTP ${media.status}` }
     const buf = new Uint8Array(await media.arrayBuffer())
-    if (buf.byteLength === 0 || buf.byteLength > AUDIO_MAX_BYTES) return null
+    if (buf.byteLength === 0) return { error: 'midia vazia' }
+    if (buf.byteLength > AUDIO_MAX_BYTES) return { error: 'audio grande demais' }
     const m = String(mime || '').toLowerCase()
     const ext = m.includes('ogg') ? 'ogg' : m.includes('mpeg') || m.includes('mp3') ? 'mp3' : (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) ? 'm4a' : m.includes('wav') ? 'wav' : m.includes('webm') ? 'webm' : 'ogg'
     const form = new FormData()
@@ -88,11 +89,11 @@ async function transcribeAudio(mediaUrl: string, mime: string): Promise<{ text: 
     form.append('response_format', 'verbose_json')
     const resp = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${OAI}` }, body: form })
     const j: any = await resp.json().catch(() => ({}))
-    if (!resp.ok) return null
+    if (!resp.ok) return { error: `OpenAI HTTP ${resp.status}: ${String(j?.error?.message || '').slice(0, 120)}` }
     const text = String(j?.text || '').trim()
-    if (!text) return null
+    if (!text) return { error: 'transcricao vazia' }
     return { text, seconds: Number(j?.duration || 0) }
-  } catch (_) { return null }
+  } catch (e: any) { return { error: 'excecao: ' + String(e?.message || e).slice(0, 120) } }
 }
 
 // ── Perguntar aos materiais (Q&A sobre o CONTEÚDO dos PDFs de uma reunião) ──
@@ -244,9 +245,10 @@ serve(async (req) => {
         const tr = await transcribeAudio(murl, mct)
         if (tr?.text) {
           bodyText = tr.text; viaAudio = true
-          try { await db.from('ai_usage').insert([{ client_id: clientIds[0] || null, feature: 'transcricao_audio', model: 'whisper-1', input_tokens: 0, output_tokens: 0, cost_usd: Number((Math.max(tr.seconds, 1) / 60 * 0.006).toFixed(5)) }]) } catch (_) { /* silencioso */ }
+          try { await db.from('ai_usage').insert([{ client_id: clientIds[0] || null, feature: 'transcricao_audio', model: 'whisper-1', input_tokens: 0, output_tokens: 0, cost_usd: Number((Math.max(tr.seconds || 1, 1) / 60 * 0.006).toFixed(5)) }]) } catch (_) { /* silencioso */ }
         } else {
-          await sendText({ to: fromE164, body: 'Não consegui entender o áudio 😕. Pode mandar de novo, mais perto do microfone, ou escrever?' })
+          const diag = Deno.env.get('WA_AUDIO_DEBUG') === '1' && tr?.error ? `\n\n[diag: ${tr.error}]` : ''
+          await sendText({ to: fromE164, body: 'Não consegui entender o áudio 😕. Pode mandar de novo, mais perto do microfone, ou escrever?' + diag })
           return replyTwiml()
         }
       }
