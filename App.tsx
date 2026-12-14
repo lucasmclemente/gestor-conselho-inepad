@@ -2820,6 +2820,23 @@ const App = () => {
     }
   };
 
+  const toggleManagedWhatsAppDigest = async () => {
+    if (!managedClientId) return;
+    const newVal = !managedClientProfile?.whatsapp_digest_enabled;
+    const payload = {
+      client_id: managedClientId,
+      name: managedClientForm.name || managedClientId,
+      logo_url: managedClientForm.logo_url || '',
+      whatsapp_digest_enabled: newVal
+    };
+    const { data, error } = await supabase.from('clients').upsert(payload, { onConflict: 'client_id' }).select().single();
+    if (!error && data) {
+      setManagedClientProfile(data);
+      setAllClientsList(prev => prev.map((c: any) => c.client_id === managedClientId ? data : c));
+      addLog('Configuração', `Digest semanal WhatsApp ${newVal ? 'ativado' : 'desativado'} para ${managedClientId}`);
+    }
+  };
+
   // Teste de envio do WhatsApp (SuperAdmin): dispara 'hello_world' p/ um número — valida os secrets da Meta.
   const sendWhatsAppTest = async () => {
     const to = window.prompt('Enviar WhatsApp de teste (template "hello_world") para qual número?\nCom DDD, ex: 16988135491');
@@ -7428,6 +7445,17 @@ const App = () => {
                             {managedClientProfile?.whatsapp_enabled
                               ? <p className="text-[10px] text-emerald-600 font-bold not-italic flex items-center gap-1.5"><CheckCircle2 size={12} /> Add-on ativo — conselheiros com telefone + opt-in recebem avisos por WhatsApp</p>
                               : <p className="text-[10px] text-slate-400 font-normal not-italic">Add-on inativo — só e-mail</p>}
+                            {managedClientProfile?.whatsapp_enabled && (
+                              <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-slate-200 mt-1">
+                                <div className="pr-3">
+                                  <p className="text-sm font-bold text-slate-800 italic">Digest semanal de pendências</p>
+                                  <p className="text-[10px] text-slate-400 font-normal not-italic mt-0.5">Toda segunda de manhã, envia por WhatsApp a cada conselheiro com opt-in um resumo das ações dele em aberto, convidando a responder (o assistente lista e atualiza). Começa desligado.</p>
+                                </div>
+                                <button onClick={toggleManagedWhatsAppDigest} className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none ${managedClientProfile?.whatsapp_digest_enabled ? 'bg-amber-600' : 'bg-slate-200'}`}>
+                                  <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition-transform duration-200 ${managedClientProfile?.whatsapp_digest_enabled ? 'translate-x-6' : 'translate-x-1'}`} />
+                                </button>
+                              </div>
+                            )}
                             {isSuper && (
                               <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-slate-200 mt-1">
                                 <div className="pr-3">
