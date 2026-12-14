@@ -63,6 +63,56 @@ async function callClaude(system: string, messages: any[], tools: any[] | undefi
 }
 const textOf = (msg: any) => (Array.isArray(msg?.content) ? msg.content : []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim()
 
+// ── Perguntar aos materiais (Q&A sobre o CONTEÚDO dos PDFs de uma reunião) ──
+// Lê os PDFs/imagens anexados (pautas + aba Materiais) via Files API e responde
+// ancorado SÓ no que os documentos trazem. Reusa o pipeline do summarize-materials.
+const FILES_BETA = 'files-api-2025-04-14'
+const MAT_IMG: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
+const MAT_MAX_FILES = 6
+const MAT_MAX_BYTES = 10 * 1024 * 1024
+const matPath = (url: unknown): string | null => { const m = String(url ?? '').match(/\/meeting-files\/(.+?)(?:\?|$)/); return m ? decodeURIComponent(m[1]) : null }
+
+async function askMaterials(db: any, apiKey: string, mt: any, pergunta: string): Promise<{ answer: string | null; reason?: string }> {
+  const files: any[] = []
+  for (const p of (Array.isArray(mt.pautas) ? mt.pautas : [])) for (const mat of (Array.isArray(p?.materiais) ? p.materiais : [])) if (mat?.url && mat?.name) files.push(mat)
+  for (const mat of (Array.isArray(mt.materiais) ? mt.materiais : [])) if (mat?.url && mat?.name && !mat.consolidated) files.push(mat)
+  if (files.length === 0) return { answer: null, reason: 'nomat' }
+
+  const blocks: any[] = []
+  for (const mat of files.slice(0, MAT_MAX_FILES)) {
+    const ext = (String(mat.name).split('.').pop() || '').toLowerCase()
+    const isPdf = ext === 'pdf'; const img = MAT_IMG[ext]
+    if (!isPdf && !img) continue
+    const path = matPath(mat.url); if (!path) continue
+    try {
+      const { data: blob, error } = await db.storage.from('meeting-files').download(path)
+      if (error || !blob) continue
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (bytes.byteLength > MAT_MAX_BYTES) continue
+      const mime = isPdf ? 'application/pdf' : img
+      const form = new FormData()
+      form.append('file', new Blob([bytes], { type: mime }), mat.name)
+      const up = await fetch('https://api.anthropic.com/v1/files', { method: 'POST', headers: { 'x-api-key': apiKey, 'anthropic-version': AV, 'anthropic-beta': FILES_BETA }, body: form })
+      const ub: any = await up.json().catch(() => ({}))
+      if (!up.ok || !ub?.id) continue
+      blocks.push(isPdf ? { type: 'document', source: { type: 'file', file_id: ub.id }, title: String(mat.name).slice(0, 80) } : { type: 'image', source: { type: 'file', file_id: ub.id } })
+    } catch (_) { /* arquivo problemático não derruba os demais */ }
+  }
+  if (blocks.length === 0) return { answer: null, reason: 'noread' }
+
+  const system = `Você é o assistente do Boardplan no WhatsApp. Responda à pergunta do conselheiro SOMENTE com base nos materiais anexados (documentos da reunião). Seja direto e CURTO (é WhatsApp). Quando possível, cite o nome do material de onde tirou a informação. Se a resposta NÃO estiver nos materiais, diga claramente que isso não consta nos materiais — NUNCA invente números ou fatos. Não dê parecer jurídico.`
+  const content = [...blocks, { type: 'text', text: `Pergunta do conselheiro: "${pergunta}". Responda com base nos materiais acima.` }]
+  try {
+    const resp = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': apiKey, 'anthropic-version': AV, 'anthropic-beta': FILES_BETA, 'content-type': 'application/json' }, body: JSON.stringify({ model: MODEL, max_tokens: 900, system, messages: [{ role: 'user', content }] }) })
+    const msg: any = await resp.json().catch(() => ({}))
+    if (!resp.ok || msg?.stop_reason === 'refusal') return { answer: null, reason: 'err' }
+    const tb: any = (msg.content || []).find((b: any) => b.type === 'text')
+    const answer = String(tb?.text || '').trim()
+    try { await db.from('ai_usage').insert([{ client_id: mt.client_id, feature: 'pergunta_materiais', model: MODEL, input_tokens: msg.usage?.input_tokens ?? 0, output_tokens: msg.usage?.output_tokens ?? 0, cost_usd: Number(((msg.usage?.input_tokens ?? 0) * 0.10 / 1e6 + (msg.usage?.output_tokens ?? 0) * 0.50 / 1e6).toFixed(5)) }]) } catch (_) { /* silencioso */ }
+    return { answer: answer || null }
+  } catch (_) { return { answer: null, reason: 'err' } }
+}
+
 serve(async (req) => {
   if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 })
   const replyTwiml = () => new Response('<Response></Response>', { status: 200, headers: { 'Content-Type': 'text/xml' } })
@@ -109,7 +159,7 @@ serve(async (req) => {
     const byId = new Map<string, any>()
     for (const em of emails) {
       const { data } = await db.from('meetings')
-        .select('id, client_id, title, date, time, type, link, address, participants, pautas, acoes, atas, deliberacoes, ai_materials_summary')
+        .select('id, client_id, title, date, time, type, link, address, participants, pautas, materiais, acoes, atas, deliberacoes, ai_materials_summary')
         .filter('participants', 'cs', JSON.stringify([{ email: em }]))
         .gte('date', cutoff).order('date', { ascending: true }).limit(300)
       for (const m of (data || [])) if (!byId.has(m.id)) byId.set(m.id, m)
@@ -270,6 +320,7 @@ REGRAS:
 - ESCRITA (concluir ação, adicionar observação): SEMPRE confirme ANTES e só chame a ferramenta DEPOIS que o conselheiro confirmar explicitamente (ex.: "sim", "pode", "confirmo"). NUNCA chame a ferramenta de escrita na primeira menção — primeiro repita o que vai fazer (ex.: a ação pelo título) e peça "responda SIM para confirmar". Enviar material NÃO precisa de confirmação (é só um documento que ele já pode ver).
 - Para identificar a ação, use "id" e "reuniao_id" de "acoes_em_aberto". Se houver ambiguidade (mais de uma ação parecida), PERGUNTE qual antes. Só dá para concluir/observar ações do próprio conselheiro (as que estão em acoes_em_aberto).
 - Para enviar material, use "materiais_disponiveis" (reuniao_id + nome do material). Se o material pedido não estiver lá, diga que não encontrou.
+- Para perguntas sobre o CONTEÚDO dos materiais (um número, uma meta, um dado, um detalhe que NÃO está em "resumo_materiais_proxima_reuniao"), use a ferramenta "perguntar_materiais" com o reuniao_id (se o conselheiro não disser qual reunião, use a próxima) e a pergunta dele. Ela lê os PDFs reais. Repasse a resposta dela como está (ela já vem ancorada nos documentos). Se a pessoa só quer o panorama, use o resumo que já está no contexto; só leia os PDFs quando a pergunta for específica.
 - Se "multi_conselhos" for true, o conselheiro atua em MAIS DE UM conselho: SEMPRE identifique o conselho (campo "conselho") de cada reunião/ação/ata/deliberação e, quando listar, agrupe ou rotule por conselho. Se ele pedir de um conselho específico, filtre por esse conselho.
 - "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
 - "atas_pendentes_aprovacao" = atas que aguardam A APROVAÇÃO DESTE conselheiro (vazio = nenhuma pendente). Se ele perguntar "tenho ata pendente/para aprovar?", responda com base NESSA lista (não no "ultima_ata") e mande o link de cada uma.
@@ -301,6 +352,11 @@ ${JSON.stringify(contexto)}`
         name: 'enviar_material',
         description: 'Gera o link para um material de uma reunião que o conselheiro pediu. Use reuniao_id e o nome do material de materiais_disponiveis. Não precisa de confirmação.',
         input_schema: { type: 'object', properties: { reuniao_id: { type: 'string' }, material_nome: { type: 'string' } }, required: ['reuniao_id', 'material_nome'] },
+      },
+      {
+        name: 'perguntar_materiais',
+        description: 'Responde uma pergunta sobre o CONTEÚDO dos materiais (PDFs) de uma reunião — para perguntas específicas (números, metas, fatos, detalhes) que NÃO estão no resumo. Lê os documentos reais. Use reuniao_id (de proximas_reunioes/materiais_disponiveis) e a pergunta do conselheiro.',
+        input_schema: { type: 'object', properties: { reuniao_id: { type: 'string' }, pergunta: { type: 'string', description: 'a pergunta do conselheiro, em texto' } }, required: ['reuniao_id', 'pergunta'] },
       },
     ]
 
@@ -353,6 +409,16 @@ ${JSON.stringify(contexto)}`
           arr[j].obs = `${arr[j].obs ? arr[j].obs + '\n' : ''}[${brStamp()} via WhatsApp] ${txt}`
           try { await db.from('meetings').update({ acoes: arr }).eq('id', mt.id); await audit(mt.client_id, `Observação na ação (WhatsApp): ${arr[j].title}`); return `Observação adicionada à ação "${arr[j].title}".` } catch (e: any) { return 'Erro ao salvar observação: ' + (e?.message || e) }
         }
+      }
+      if (tu?.name === 'perguntar_materiais') {
+        intent = 'pergunta_materiais'
+        if (!mt) return 'Não encontrei essa reunião entre as suas.'
+        const q = String(inp.pergunta || '').trim()
+        if (!q) return 'Qual a pergunta sobre os materiais?'
+        const r = await askMaterials(db, APIKEY, mt, q)
+        if (r.reason === 'nomat' || r.reason === 'noread') return `A reunião "${mt.title}" não tem materiais em PDF/imagem para eu consultar.`
+        if (!r.answer) return 'Não consegui ler os materiais agora. Pode tentar de novo em instantes.'
+        return r.answer
       }
       if (tu?.name === 'enviar_material') {
         intent = 'material'
