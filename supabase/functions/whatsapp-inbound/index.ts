@@ -63,6 +63,38 @@ async function callClaude(system: string, messages: any[], tools: any[] | undefi
 }
 const textOf = (msg: any) => (Array.isArray(msg?.content) ? msg.content : []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim()
 
+// ── Transcrição de áudio (Camada 2.1) ──
+// WhatsApp manda nota de voz como mídia (geralmente audio/ogg). Baixamos da Twilio
+// (Basic auth) e transcrevemos no OpenAI Whisper (pt-BR). O texto vira a "mensagem"
+// do conselheiro — toda a lógica (perguntar/concluir/memória) passa a valer por voz.
+const AUDIO_MAX_BYTES = 16 * 1024 * 1024
+async function transcribeAudio(mediaUrl: string, mime: string): Promise<{ text: string; seconds: number } | null> {
+  try {
+    const OAI = Deno.env.get('OPENAI_API_KEY') || ''
+    if (!OAI) return null
+    const SID = Deno.env.get('TWILIO_ACCOUNT_SID') || ''
+    const TOK = Deno.env.get('TWILIO_AUTH_TOKEN') || ''
+    // A Twilio redireciona (307) p/ um link temporário; fetch segue e remove o Authorization no cross-origin.
+    const media = await fetch(mediaUrl, { headers: { Authorization: 'Basic ' + btoa(`${SID}:${TOK}`) } })
+    if (!media.ok) return null
+    const buf = new Uint8Array(await media.arrayBuffer())
+    if (buf.byteLength === 0 || buf.byteLength > AUDIO_MAX_BYTES) return null
+    const m = String(mime || '').toLowerCase()
+    const ext = m.includes('ogg') ? 'ogg' : m.includes('mpeg') || m.includes('mp3') ? 'mp3' : (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) ? 'm4a' : m.includes('wav') ? 'wav' : m.includes('webm') ? 'webm' : 'ogg'
+    const form = new FormData()
+    form.append('file', new Blob([buf], { type: mime || 'audio/ogg' }), `audio.${ext}`)
+    form.append('model', 'whisper-1')
+    form.append('language', 'pt')
+    form.append('response_format', 'verbose_json')
+    const resp = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${OAI}` }, body: form })
+    const j: any = await resp.json().catch(() => ({}))
+    if (!resp.ok) return null
+    const text = String(j?.text || '').trim()
+    if (!text) return null
+    return { text, seconds: Number(j?.duration || 0) }
+  } catch (_) { return null }
+}
+
 // ── Perguntar aos materiais (Q&A sobre o CONTEÚDO dos PDFs de uma reunião) ──
 // Lê os PDFs/imagens anexados (pautas + aba Materiais) via Files API e responde
 // ancorado SÓ no que os documentos trazem. Reusa o pipeline do summarize-materials.
@@ -175,7 +207,7 @@ serve(async (req) => {
     const params: Record<string, string> = {}
     for (const [k, v] of form.entries()) params[k] = String(v)
     const fromRaw = String(params['From'] || '').replace(/^whatsapp:/i, '')
-    const bodyText = String(params['Body'] || '').trim()
+    let bodyText = String(params['Body'] || '').trim()
 
     // 1) Assinatura da Twilio (fail-closed) — WA_DEBUG=1 permite diagnosticar sem bloquear
     const DEBUG = Deno.env.get('WA_DEBUG') === '1'
@@ -184,7 +216,7 @@ serve(async (req) => {
     const sigOk = await twilioSignatureOk(url, params, req.headers.get('X-Twilio-Signature') || '', AUTH)
     if (!sigOk && !DEBUG) return new Response('forbidden', { status: 403 })
 
-    if (!fromRaw || !bodyText) return replyTwiml()
+    if (!fromRaw) return replyTwiml()
     const fromE164 = toE164BR(fromRaw)
     if (!fromE164) return replyTwiml()
 
@@ -202,6 +234,24 @@ serve(async (req) => {
     const name = matched[0].name
     const email = matched[0].email
     const clientIds = Array.from(new Set(matched.map((m: any) => m.client_id).filter(Boolean)))
+
+    // Áudio (nota de voz): transcreve e usa como a mensagem do conselheiro
+    let viaAudio = false
+    if (!bodyText) {
+      const nMedia = parseInt(params['NumMedia'] || '0', 10)
+      const murl = params['MediaUrl0']; const mct = String(params['MediaContentType0'] || '')
+      if (nMedia > 0 && murl && /^audio\//i.test(mct)) {
+        const tr = await transcribeAudio(murl, mct)
+        if (tr?.text) {
+          bodyText = tr.text; viaAudio = true
+          try { await db.from('ai_usage').insert([{ client_id: clientIds[0] || null, feature: 'transcricao_audio', model: 'whisper-1', input_tokens: 0, output_tokens: 0, cost_usd: Number((Math.max(tr.seconds, 1) / 60 * 0.006).toFixed(5)) }]) } catch (_) { /* silencioso */ }
+        } else {
+          await sendText({ to: fromE164, body: 'Não consegui entender o áudio 😕. Pode mandar de novo, mais perto do microfone, ou escrever?' })
+          return replyTwiml()
+        }
+      }
+    }
+    if (!bodyText) return replyTwiml()
 
     // 3) Reuniões ONDE O CONSELHEIRO É PARTICIPANTE (por e-mail), em QUALQUER cliente.
     // Uma pessoa pode ter o cadastro num tenant e participar de reuniões de outro (ex.: SuperAdmin,
@@ -519,7 +569,7 @@ ${JSON.stringify(contexto)}`
     await sendText({ to: fromE164, body: reply })
     try {
       await db.from('whatsapp_inbound_logs').insert([
-        { client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'in', body: bodyText.slice(0, 1000) },
+        { client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'in', body: (viaAudio ? '🎤 ' : '') + bodyText.slice(0, 1000) },
         { client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'out', body: reply.slice(0, 1000), intent },
       ])
     } catch (_) {}
