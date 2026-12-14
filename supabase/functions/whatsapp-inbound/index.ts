@@ -115,7 +115,7 @@ serve(async (req) => {
         .gte('date', cutoff).order('date', { ascending: true }).limit(300)
       for (const m of (data || [])) if (!byId.has(m.id)) byId.set(m.id, m)
     }
-    const mine = Array.from(byId.values()).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)))
+    let mine = Array.from(byId.values()).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)))
 
     // Nome(s) do conselheiro válidos PARA CADA reunião (o nome no participante pode diferir do cadastro)
     const myNames = new Set<string>(matched.map((m: any) => norm(m.name)).filter(Boolean))
@@ -131,23 +131,33 @@ serve(async (req) => {
       return voters.find((v: any) => names.has(norm(v))) || name
     }
 
+    // Nome + add-on de cada conselho das reuniões do conselheiro
+    const allCids = Array.from(new Set(mine.map((m: any) => m.client_id).filter(Boolean)))
+    const nameByClient = new Map<string, string>()
+    const enabledClient = new Set<string>()
+    if (allCids.length) {
+      const { data: cl } = await db.from('clients').select('client_id, name, whatsapp_enabled').in('client_id', allCids)
+      for (const c of (cl || [])) { nameByClient.set(c.client_id, c.name || c.client_id); if (c.whatsapp_enabled) enabledClient.add(c.client_id) }
+    }
+
+    // GATE por conselho: o assistente só enxerga dados dos conselhos COM o add-on ligado
+    // (respeita clients.whatsapp_enabled). Fora do DEBUG.
+    if (!DEBUG) mine = mine.filter((m: any) => enabledClient.has(m.client_id))
+    const cids = Array.from(new Set(mine.map((m: any) => m.client_id).filter(Boolean)))
+    const conselhoDe = (m: any) => nameByClient.get(m.client_id) || m.client_id || ''
+    const multiConselhos = cids.length > 1
+
     const td = today()
     const upcoming = mine.filter((m: any) => String(m.date) >= td)
 
     if (DEBUG) {
-      await sendText({ to: fromE164, body: `DEBUG3 email=${email} mine=${mine.length} upcoming=${upcoming.length} clientesDasReunioes=${JSON.stringify(Array.from(new Set(mine.map((m: any) => m.client_id))))}` })
+      await sendText({ to: fromE164, body: `DEBUG3 email=${email} mine=${mine.length} upcoming=${upcoming.length} habilitados=${JSON.stringify(Array.from(enabledClient))} todos=${JSON.stringify(allCids)}` })
       return replyTwiml()
     }
-
-    // Nome do conselho (cliente) de cada reunião — para rotular quando há mais de um
-    const cids = Array.from(new Set(mine.map((m: any) => m.client_id).filter(Boolean)))
-    const nameByClient = new Map<string, string>()
-    if (cids.length) {
-      const { data: cl } = await db.from('clients').select('client_id, name').in('client_id', cids)
-      for (const c of (cl || [])) nameByClient.set(c.client_id, c.name || c.client_id)
+    if (!mine.length) {
+      await sendText({ to: fromE164, body: 'Olá! O assistente por WhatsApp ainda não está habilitado para o seu conselho. Fale com a secretaria para ativar. Assim que ligado, posso te ajudar com reuniões, materiais, ações, atas e deliberações.' })
+      return replyTwiml()
     }
-    const conselhoDe = (m: any) => nameByClient.get(m.client_id) || m.client_id || ''
-    const multiConselhos = cids.length > 1
 
     // Próximas reuniões (horizonte amplo p/ o assistente responder por período/conselho)
     const proximas = upcoming.slice(0, 15).map((m: any) => ({
