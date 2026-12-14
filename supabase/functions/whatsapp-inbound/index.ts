@@ -113,6 +113,58 @@ async function askMaterials(db: any, apiKey: string, mt: any, pergunta: string):
   } catch (_) { return { answer: null, reason: 'err' } }
 }
 
+// ── Memória de decisões (recall nas reuniões PASSADAS) ──
+// "O que o conselho decidiu sobre X?" — varre as reuniões passadas das quais o
+// conselheiro participou (deliberações + discussões das atas) e responde ancorado
+// no histórico, citando reunião e data. Escopo: só conselhos com o add-on ligado.
+const DEC_MONTHS = 24
+const DEC_MAX_MEETINGS = 40
+async function searchDecisions(db: any, apiKey: string, emails: string[], enabledClient: Set<string>, nameByClient: Map<string, string>, assunto: string): Promise<{ answer: string | null; reason?: string }> {
+  const cutoff = new Date(Date.now() - DEC_MONTHS * 30 * 24 * 3600 * 1000).toISOString().slice(0, 10)
+  const byId = new Map<string, any>()
+  for (const em of emails) {
+    const { data } = await db.from('meetings')
+      .select('id, client_id, title, date, deliberacoes, pautas')
+      .filter('participants', 'cs', JSON.stringify([{ email: em }]))
+      .gte('date', cutoff).order('date', { ascending: false }).limit(80)
+    for (const m of (data || [])) if (!byId.has(m.id) && enabledClient.has(m.client_id)) byId.set(m.id, m)
+  }
+  const meetings = Array.from(byId.values()).sort((a: any, b: any) => String(b.date).localeCompare(String(a.date))).slice(0, DEC_MAX_MEETINGS)
+  if (meetings.length === 0) return { answer: null, reason: 'empty' }
+
+  const resultOf = (d: any): string => {
+    const voters: string[] = d?.voters || []; const votes: Record<string, string> = d?.votes || {}
+    const f = voters.filter(v => votes[v] === 'Favor').length, c = voters.filter(v => votes[v] === 'Contra').length, a = voters.filter(v => votes[v] === 'Abstenção').length
+    const pend = voters.length - f - c - a
+    if (voters.length === 0) return 'sem votação registrada'
+    if (pend > 0) return 'em votação'
+    if (f > c) return `APROVADA (${f} a favor, ${c} contra${a ? `, ${a} abst.` : ''})`
+    if (c > f) return `REJEITADA (${c} contra, ${f} a favor)`
+    return 'empate'
+  }
+
+  let corpus = ''
+  for (const m of meetings) {
+    const conselho = nameByClient.get(m.client_id) || m.client_id || ''
+    let blk = `### ${brDate(m.date)} — ${m.title || 'Reunião'}${conselho ? ` [${conselho}]` : ''}\n`
+    const delibs = Array.isArray(m.deliberacoes) ? m.deliberacoes : []
+    if (delibs.length) { blk += 'Deliberações:\n'; for (const d of delibs) blk += `- ${d?.title || '(sem título)'}: ${resultOf(d)}\n` }
+    const notas = (Array.isArray(m.pautas) ? m.pautas : []).filter((p: any) => String(p?.notes || '').trim())
+    if (notas.length) { blk += 'Discussões/decisões (ata):\n'; for (const p of notas) blk += `- ${p?.title || ''}: ${String(p.notes).trim().slice(0, 700)}\n` }
+    if (blk.length > 1800) blk = blk.slice(0, 1800) + '…\n'
+    corpus += blk + '\n'
+    if (corpus.length > 48000) break
+  }
+
+  const system = `Você é o assistente do Boardplan no WhatsApp. Abaixo está o HISTÓRICO das reuniões passadas do conselho das quais o(a) conselheiro(a) participou (deliberações e resumos de discussão das atas). Responda à pergunta SOMENTE com base nesse histórico. Seja direto e CURTO (é WhatsApp). SEMPRE cite a reunião e a DATA de onde tirou a informação. Se o histórico não trouxer nada sobre o assunto, diga claramente que não encontrou registro — NUNCA invente decisões, números ou datas. Não dê parecer jurídico.`
+  try {
+    const msg: any = await callClaude(system, [{ role: 'user', content: `HISTÓRICO:\n${corpus}\n\nPergunta do conselheiro: "${assunto}"` }], undefined, apiKey)
+    const answer = textOf(msg)
+    try { const cid = meetings[0]?.client_id; await db.from('ai_usage').insert([{ client_id: cid, feature: 'memoria_decisoes', model: MODEL, input_tokens: msg.usage?.input_tokens ?? 0, output_tokens: msg.usage?.output_tokens ?? 0, cost_usd: Number(((msg.usage?.input_tokens ?? 0) * 0.10 / 1e6 + (msg.usage?.output_tokens ?? 0) * 0.50 / 1e6).toFixed(5)) }]) } catch (_) { /* silencioso */ }
+    return { answer: answer || null }
+  } catch (_) { return { answer: null, reason: 'err' } }
+}
+
 serve(async (req) => {
   if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 })
   const replyTwiml = () => new Response('<Response></Response>', { status: 200, headers: { 'Content-Type': 'text/xml' } })
@@ -321,6 +373,7 @@ REGRAS:
 - Para identificar a ação, use "id" e "reuniao_id" de "acoes_em_aberto". Se houver ambiguidade (mais de uma ação parecida), PERGUNTE qual antes. Só dá para concluir/observar ações do próprio conselheiro (as que estão em acoes_em_aberto).
 - Para enviar material, use "materiais_disponiveis" (reuniao_id + nome do material). Se o material pedido não estiver lá, diga que não encontrou.
 - Para perguntas sobre o CONTEÚDO dos materiais (um número, uma meta, um dado, um detalhe que NÃO está em "resumo_materiais_proxima_reuniao"), use a ferramenta "perguntar_materiais" com o reuniao_id (se o conselheiro não disser qual reunião, use a próxima) e a pergunta dele. Ela lê os PDFs reais. Repasse a resposta dela como está (ela já vem ancorada nos documentos). Se a pessoa só quer o panorama, use o resumo que já está no contexto; só leia os PDFs quando a pergunta for específica.
+- Para perguntas sobre DECISÕES PASSADAS do conselho (o que já foi decidido/discutido/aprovado sobre um assunto em reuniões anteriores), use a ferramenta "buscar_decisoes" com o assunto. Ela varre o histórico (deliberações + atas) e já responde citando reunião e data — repasse a resposta como está. Use-a quando a pergunta for sobre o passado ("o que decidimos sobre...", "o conselho já tratou de...", "quando aprovamos..."), não para as próximas reuniões.
 - Se "multi_conselhos" for true, o conselheiro atua em MAIS DE UM conselho: SEMPRE identifique o conselho (campo "conselho") de cada reunião/ação/ata/deliberação e, quando listar, agrupe ou rotule por conselho. Se ele pedir de um conselho específico, filtre por esse conselho.
 - "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
 - "atas_pendentes_aprovacao" = atas que aguardam A APROVAÇÃO DESTE conselheiro (vazio = nenhuma pendente). Se ele perguntar "tenho ata pendente/para aprovar?", responda com base NESSA lista (não no "ultima_ata") e mande o link de cada uma.
@@ -357,6 +410,11 @@ ${JSON.stringify(contexto)}`
         name: 'perguntar_materiais',
         description: 'Responde uma pergunta sobre o CONTEÚDO dos materiais (PDFs) de uma reunião — para perguntas específicas (números, metas, fatos, detalhes) que NÃO estão no resumo. Lê os documentos reais. Use reuniao_id (de proximas_reunioes/materiais_disponiveis) e a pergunta do conselheiro.',
         input_schema: { type: 'object', properties: { reuniao_id: { type: 'string' }, pergunta: { type: 'string', description: 'a pergunta do conselheiro, em texto' } }, required: ['reuniao_id', 'pergunta'] },
+      },
+      {
+        name: 'buscar_decisoes',
+        description: 'Memória do conselho: busca no HISTÓRICO de reuniões PASSADAS o que o conselho já decidiu/discutiu sobre um assunto (deliberações e discussões das atas). Use quando o conselheiro perguntar sobre decisões anteriores, ex.: "o que decidimos sobre X?", "o conselho já tratou de Y?", "qual foi a deliberação sobre Z?", "quando aprovamos W?".',
+        input_schema: { type: 'object', properties: { assunto: { type: 'string', description: 'o assunto/tema que o conselheiro quer recuperar do histórico' } }, required: ['assunto'] },
       },
     ]
 
@@ -418,6 +476,15 @@ ${JSON.stringify(contexto)}`
         const r = await askMaterials(db, APIKEY, mt, q)
         if (r.reason === 'nomat' || r.reason === 'noread') return `A reunião "${mt.title}" não tem materiais em PDF/imagem para eu consultar.`
         if (!r.answer) return 'Não consegui ler os materiais agora. Pode tentar de novo em instantes.'
+        return r.answer
+      }
+      if (tu?.name === 'buscar_decisoes') {
+        intent = 'memoria_decisoes'
+        const assunto = String(inp.assunto || '').trim()
+        if (!assunto) return 'Sobre qual assunto você quer saber o que o conselho decidiu?'
+        const r = await searchDecisions(db, APIKEY, emails, enabledClient, nameByClient, assunto)
+        if (r.reason === 'empty') return 'Não encontrei reuniões passadas suas (com o assistente ligado) para consultar o histórico.'
+        if (!r.answer) return 'Não consegui consultar o histórico agora. Pode tentar de novo em instantes.'
         return r.answer
       }
       if (tu?.name === 'enviar_material') {
