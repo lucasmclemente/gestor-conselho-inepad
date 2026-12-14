@@ -42,6 +42,7 @@ async function twilioSignatureOk(url: string, params: Record<string, string>, si
 const today = () => new Date().toISOString().slice(0, 10)
 const norm = (s: unknown) => String(s ?? '').trim().toLowerCase()
 const brDate = (d: unknown) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d ?? '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : String(d ?? '') }
+const brStamp = () => { try { return new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date()).replace(',', '') } catch (_) { return new Date().toISOString().slice(0, 16).replace('T', ' ') } }
 const isDone = (st: unknown) => /conclu/i.test(String(st ?? ''))
 
 function participa(meeting: any, email: string, name: string): boolean {
@@ -349,7 +350,7 @@ ${JSON.stringify(contexto)}`
           intent = 'observacao_acao'
           const txt = String(inp.texto || '').trim()
           if (!txt) return 'Observação vazia.'
-          arr[j].obs = `${arr[j].obs ? arr[j].obs + '\n' : ''}[${brDate(td)} via WhatsApp] ${txt}`
+          arr[j].obs = `${arr[j].obs ? arr[j].obs + '\n' : ''}[${brStamp()} via WhatsApp] ${txt}`
           try { await db.from('meetings').update({ acoes: arr }).eq('id', mt.id); await audit(mt.client_id, `Observação na ação (WhatsApp): ${arr[j].title}`); return `Observação adicionada à ação "${arr[j].title}".` } catch (e: any) { return 'Erro ao salvar observação: ' + (e?.message || e) }
         }
       }
