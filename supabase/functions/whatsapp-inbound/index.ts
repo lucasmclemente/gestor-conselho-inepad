@@ -195,6 +195,23 @@ serve(async (req) => {
       ultimaAta = { reuniao: m.title, conselho: conselhoDe(m), data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
     }
 
+    // Atas AGUARDANDO A APROVAÇÃO DESTE conselheiro (é aprovador, ainda não se manifestou, não fechada)
+    const atasPendentes: any[] = []
+    for (const m of mine) {
+      const names = nomesNa(m)
+      const mineKey = (k: unknown) => names.has(norm(k)) || emails.includes(String(k ?? '').toLowerCase())
+      for (const ata of (Array.isArray(m.atas) ? m.atas : [])) {
+        if (ata?.approvalClosed) continue
+        const approvers = Array.isArray(ata?.approvers) ? ata.approvers : []
+        if (!approvers.some((a: any) => mineKey(a))) continue
+        const approvals = (ata?.approvals && typeof ata.approvals === 'object') ? ata.approvals : {}
+        if (Object.keys(approvals).some((k) => mineKey(k))) continue  // já se manifestou
+        const aprovName = approvers.find((a: any) => names.has(norm(a))) || name
+        const token = await signToken({ m: m.id, a: ata.id, v: aprovName, e: email, exp: Date.now() + TOKEN_TTL_MS, k: 'ata' })
+        atasPendentes.push({ reuniao: m.title, conselho: conselhoDe(m), data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` })
+      }
+    }
+
     // Deliberações abertas para votar (link seguro) + últimas decididas
     const delibAbertas: any[] = []
     const delibDecididas: any[] = []
@@ -229,6 +246,7 @@ serve(async (req) => {
       proximas_reunioes: proximas,
       resumo_materiais_proxima_reuniao: resumoMateriais,
       acoes_em_aberto: acoes.slice(0, 20),
+      atas_pendentes_aprovacao: atasPendentes.slice(0, 10),
       ultima_ata: ultimaAta,
       deliberacoes_abertas_para_votar: delibAbertas.slice(0, 10),
       deliberacoes_recentes_decididas: delibDecididas.slice(0, 6),
@@ -241,7 +259,8 @@ REGRAS:
 - Você ajuda com: próximas reuniões, resumo dos materiais, ações em aberto, última ata e deliberações. Nada fora disso.
 - Se "multi_conselhos" for true, o conselheiro atua em MAIS DE UM conselho: SEMPRE identifique o conselho (campo "conselho") de cada reunião/ação/ata/deliberação e, quando listar, agrupe ou rotule por conselho. Se ele pedir de um conselho específico, filtre por esse conselho.
 - "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
-- Para VOTAR numa deliberação ou APROVAR a ata, NUNCA peça login nem registre o voto por aqui: envie o LINK seguro que está no contexto (link de voto / link da ata). Diga que é só tocar no link.
+- "atas_pendentes_aprovacao" = atas que aguardam A APROVAÇÃO DESTE conselheiro (vazio = nenhuma pendente). Se ele perguntar "tenho ata pendente/para aprovar?", responda com base NESSA lista (não no "ultima_ata") e mande o link de cada uma.
+- Para VOTAR numa deliberação ou APROVAR a ata, NUNCA peça login nem registre o voto por aqui: envie o LINK seguro que está no contexto (link de voto / link da ata / link da ata pendente). Diga que é só tocar no link.
 - Para CONFIRMAR PRESENÇA numa reunião, use a ferramenta "confirmar_presenca" com o id da reunião correspondente (os ids estão em proximas_reunioes). Só use a ferramenta se o conselheiro pedir para confirmar/avisar presença.
 - Não invente datas, números ou decisões. Não dê parecer jurídico. Seja conciso (é WhatsApp), mas quando o conselheiro pedir uma LISTA (reuniões, ações, deliberações) liste TODOS os itens pedidos, em bullets curtos, sem cortar no meio.
 
