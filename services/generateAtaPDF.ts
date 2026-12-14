@@ -228,6 +228,32 @@ export async function generateAtaPDF(
       },
     });
     y = (doc as any).lastAutoTable.finalY + 8;
+
+    // Justificativas de voto (opcionais) — por deliberação
+    for (const d of deliberacoes) {
+      const dVoters: string[] = d.voters || [];
+      const dNotes: Record<string, string> = d.voteNotes || {};
+      const entries = dVoters.filter((v) => (dNotes[v] || '').trim()).map((v) => `${v}: ${String(dNotes[v]).trim()}`);
+      if (entries.length === 0) continue;
+      y = checkPageBreak(doc, y, 14, H, W, ML, meeting.title);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(...C.primary);
+      const headLines = doc.splitTextToSize(`Justificativas de voto — "${d.title || ''}"`, W - ML * 2);
+      doc.text(headLines, ML, y);
+      y += headLines.length * 4.2 + 2;
+      for (const line of entries) {
+        const lines = doc.splitTextToSize(line, W - ML * 2 - 4);
+        const blockH = lines.length * 4 + 2;
+        y = checkPageBreak(doc, y, blockH + 2, H, W, ML, meeting.title);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(...C.slate600);
+        doc.text(lines, ML + 2, y + 3);
+        y += blockH;
+      }
+      y += 4;
+    }
   }
 
   // ── Seção 5: Plano de Ações ───────────────────────────────────
