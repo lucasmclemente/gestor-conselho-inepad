@@ -1,0 +1,240 @@
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
+import { toE164BR, sendText } from "../_shared/whatsapp.ts"
+import { signToken } from "../_shared/votetoken.ts"
+
+// ============================================================
+// Assistente de WhatsApp (INBOUND) — Camada 1.
+// O conselheiro MANDA uma mensagem no WhatsApp do Boardplan; nós identificamos
+// pelo telefone (members.phone + wa_opt_in), montamos um CONTEXTO escopado SÓ aos
+// dados dele (reuniões, materiais resumidos, ações, última ata, deliberações) e o
+// Claude (Haiku) responde em linguagem natural. Uma ação de escrita: confirmar
+// presença. Atos vinculantes (voto/aprovar ata) vão como LINK seguro tokenizado.
+//
+// Segurança: valida a assinatura da Twilio (fail-closed); escopo estrito ao próprio
+// conselheiro; nunca cross-tenant. Deploy com --no-verify-jwt (a Twilio não manda JWT).
+// Secrets: TWILIO_AUTH_TOKEN (assinatura), ANTHROPIC_API_KEY, APP_ORIGIN (opcional).
+// ============================================================
+
+const MODEL = 'claude-haiku-5-5'
+const AV = '2023-06-01'
+const APP_ORIGIN = (Deno.env.get('APP_ORIGIN') || 'https://app.boardplan.com.br').replace(/\/$/, '')
+const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+const admin = () => createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '', { auth: { persistSession: false } })
+
+// ── Assinatura da Twilio (X-Twilio-Signature = base64(HMAC-SHA1(url + params ordenados))) ──
+async function twilioSignatureOk(url: string, params: Record<string, string>, signature: string, authToken: string): Promise<boolean> {
+  try {
+    if (!signature || !authToken) return false
+    let data = url
+    for (const key of Object.keys(params).sort()) data += key + params[key]
+    const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(authToken), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])
+    const sig = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(data))
+    let bin = ''; for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b)
+    const expected = btoa(bin)
+    if (expected.length !== signature.length) return false
+    let diff = 0; for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i)
+    return diff === 0
+  } catch { return false }
+}
+
+const today = () => new Date().toISOString().slice(0, 10)
+const norm = (s: unknown) => String(s ?? '').trim().toLowerCase()
+const brDate = (d: unknown) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d ?? '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : String(d ?? '') }
+const isDone = (st: unknown) => /conclu/i.test(String(st ?? ''))
+
+function participa(meeting: any, email: string, name: string): boolean {
+  const ps = Array.isArray(meeting?.participants) ? meeting.participants : []
+  return ps.some((p: any) => norm(p?.email) === norm(email) || (name && norm(p?.name) === norm(name)))
+}
+
+async function callClaude(system: string, messages: any[], tools: any[] | undefined, apiKey: string): Promise<any> {
+  const body: any = { model: MODEL, max_tokens: 700, system, messages }
+  if (tools && tools.length) body.tools = tools
+  const resp = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': apiKey, 'anthropic-version': AV, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!resp.ok) throw new Error(`Claude HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`)
+  return await resp.json()
+}
+const textOf = (msg: any) => (Array.isArray(msg?.content) ? msg.content : []).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim()
+
+serve(async (req) => {
+  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 })
+  const replyTwiml = () => new Response('<Response></Response>', { status: 200, headers: { 'Content-Type': 'text/xml' } })
+
+  try {
+    // Form-encoded da Twilio
+    const form = await req.formData()
+    const params: Record<string, string> = {}
+    for (const [k, v] of form.entries()) params[k] = String(v)
+    const fromRaw = String(params['From'] || '').replace(/^whatsapp:/i, '')
+    const bodyText = String(params['Body'] || '').trim()
+
+    // 1) Assinatura da Twilio (fail-closed)
+    const AUTH = Deno.env.get('TWILIO_AUTH_TOKEN') || ''
+    const url = (Deno.env.get('WHATSAPP_INBOUND_URL') || req.url)
+    const sigOk = await twilioSignatureOk(url, params, req.headers.get('X-Twilio-Signature') || '', AUTH)
+    if (!sigOk) return new Response('forbidden', { status: 403 })
+
+    if (!fromRaw || !bodyText) return replyTwiml()
+    const fromE164 = toE164BR(fromRaw)
+    if (!fromE164) return replyTwiml()
+
+    const db = admin()
+    const APIKEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
+
+    // 2) Identidade: membros com opt-in cujo telefone casa (normalizado)
+    const { data: optedMembers } = await db.from('members').select('name, email, client_id, phone, wa_opt_in').eq('wa_opt_in', true).not('phone', 'is', null).limit(5000)
+    const matched = (optedMembers || []).filter((m: any) => toE164BR(m.phone) === fromE164)
+    if (!matched.length) {
+      await sendText({ to: fromE164, body: 'Olá! Não reconheço este número no Boardplan. Se você é conselheiro(a), peça à secretaria para cadastrar seu WhatsApp (com autorização de avisos). Assim poderei te ajudar com reuniões, materiais, ações, atas e deliberações.' })
+      return replyTwiml()
+    }
+    const name = matched[0].name
+    const email = matched[0].email
+    const clientIds = Array.from(new Set(matched.map((m: any) => m.client_id).filter(Boolean)))
+
+    try { await db.from('whatsapp_inbound_logs').insert({ client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'in', body: bodyText.slice(0, 1000) }) } catch (_) {}
+
+    // 3) Reuniões do conselheiro (últimos 60 dias + futuras) nos clientes dele
+    const cutoff = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString().slice(0, 10)
+    const { data: meetingsRaw } = await db.from('meetings')
+      .select('id, client_id, title, date, time, type, link, address, participants, pautas, acoes, atas, deliberacoes, ai_materials_summary')
+      .in('client_id', clientIds).gte('date', cutoff).order('date', { ascending: true }).limit(300)
+    const mine = (meetingsRaw || []).filter((m: any) => participa(m, email, name))
+
+    const td = today()
+    const upcoming = mine.filter((m: any) => String(m.date) >= td)
+    const past = mine.filter((m: any) => String(m.date) < td)
+
+    // Próximas reuniões
+    const proximas = upcoming.slice(0, 6).map((m: any) => ({
+      id: m.id, titulo: m.title, data: brDate(m.date), hora: String(m.time || '').slice(0, 5), tipo: m.type || '', local: m.type === 'Online' ? (m.link || '') : (m.address || m.link || ''),
+    }))
+
+    // Resumo dos materiais da PRÓXIMA reunião (reusa o resumo por IA já gravado)
+    const next = upcoming[0]
+    const resumoMateriais = next ? {
+      reuniao: next.title,
+      geral: String(next.ai_materials_summary || '').slice(0, 1500) || null,
+      pautas: (Array.isArray(next.pautas) ? next.pautas : []).filter((p: any) => p?.ai_summary).map((p: any) => ({ pauta: p.title || p.tema || '', resumo: String(p.ai_summary).slice(0, 700) })).slice(0, 8),
+    } : null
+
+    // Ações em aberto (responsável por nome)
+    const acoes: any[] = []
+    for (const m of mine) {
+      for (const a of (Array.isArray(m.acoes) ? m.acoes : [])) {
+        const resps = Array.isArray(a?.resps) ? a.resps : (a?.resp ? [a.resp] : [])
+        if (resps.some((r: any) => norm(r) === norm(name)) && !isDone(a?.status)) {
+          acoes.push({ titulo: a.title || '(sem título)', prazo: a.date ? brDate(a.date) : null, status: a.status || 'Pendente', reuniao: m.title })
+        }
+      }
+    }
+
+    // Última ata (link seguro de aprovação)
+    let ultimaAta: any = null
+    const comAta = [...mine].filter((m: any) => Array.isArray(m.atas) && m.atas.length).sort((a: any, b: any) => String(b.date).localeCompare(String(a.date)))
+    if (comAta.length) {
+      const m = comAta[0]; const ata = m.atas[m.atas.length - 1]
+      const token = await signToken({ m: m.id, a: ata.id, v: name, e: email, exp: Date.now() + TOKEN_TTL_MS, k: 'ata' })
+      ultimaAta = { reuniao: m.title, data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
+    }
+
+    // Deliberações abertas para votar (link seguro) + últimas decididas
+    const delibAbertas: any[] = []
+    const delibDecididas: any[] = []
+    for (const m of mine) {
+      const delibs = Array.isArray(m.deliberacoes) ? m.deliberacoes : []
+      for (let i = 0; i < delibs.length; i++) {
+        const d = delibs[i]
+        const voters = Array.isArray(d?.voters) ? d.voters : []
+        const votes = (d?.votes && typeof d.votes === 'object') ? d.votes : {}
+        const souVotante = voters.some((v: any) => norm(v) === norm(name))
+        if (!souVotante) continue
+        const jaVotei = votes[name] != null
+        if (!jaVotei && String(m.date) >= cutoff) {
+          const payload: Record<string, unknown> = { m: m.id, v: name, e: email, exp: Date.now() + TOKEN_TTL_MS }
+          if (d?.id != null) payload.d = d.id; else payload.di = i
+          const token = await signToken(payload)
+          delibAbertas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, link: `${APP_ORIGIN}/?votetoken=${encodeURIComponent(token)}` })
+        } else if (jaVotei) {
+          const tally: Record<string, number> = {}
+          for (const val of Object.values(votes)) { const kk = String(val); tally[kk] = (tally[kk] || 0) + 1 }
+          delibDecididas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, meu_voto: votes[name], apuracao: tally })
+        }
+      }
+    }
+
+    const contexto = {
+      conselheiro: name,
+      hoje: brDate(td),
+      proximas_reunioes: proximas,
+      resumo_materiais_proxima_reuniao: resumoMateriais,
+      acoes_em_aberto: acoes.slice(0, 20),
+      ultima_ata: ultimaAta,
+      deliberacoes_abertas_para_votar: delibAbertas.slice(0, 10),
+      deliberacoes_recentes_decididas: delibDecididas.slice(0, 6),
+    }
+
+    // 4) Claude responde (só a partir do contexto) + ferramenta de confirmar presença
+    const system = `Você é o assistente do Boardplan no WhatsApp, falando com o(a) conselheiro(a) ${name}. Responda em português do Brasil, de forma CURTA e direta (é WhatsApp), cordial e profissional.
+REGRAS:
+- Use SOMENTE os dados do CONTEXTO abaixo (são os dados do próprio conselheiro). Se algo não estiver no contexto, diga que não encontrou e ofereça o que você sabe ajudar.
+- Você ajuda com: próximas reuniões, resumo dos materiais, ações em aberto, última ata e deliberações. Nada fora disso.
+- Para VOTAR numa deliberação ou APROVAR a ata, NUNCA peça login nem registre o voto por aqui: envie o LINK seguro que está no contexto (link de voto / link da ata). Diga que é só tocar no link.
+- Para CONFIRMAR PRESENÇA numa reunião, use a ferramenta "confirmar_presenca" com o id da reunião correspondente (os ids estão em proximas_reunioes). Só use a ferramenta se o conselheiro pedir para confirmar/avisar presença.
+- Não invente datas, números ou decisões. Não dê parecer jurídico. Use no máximo ~6 linhas e, quando útil, bullets curtos.
+
+CONTEXTO (JSON):
+${JSON.stringify(contexto)}`
+
+    const tools = [{
+      name: 'confirmar_presenca',
+      description: 'Registra a confirmação de presença (ou ausência) do conselheiro numa reunião futura. Use o id de uma reunião listada em proximas_reunioes.',
+      input_schema: { type: 'object', properties: { meeting_id: { type: 'string', description: 'id da reunião' }, status: { type: 'string', enum: ['confirmado', 'ausente'], description: 'presença' } }, required: ['meeting_id'] },
+    }]
+
+    const messages: any[] = [{ role: 'user', content: bodyText }]
+    let resp = await callClaude(system, messages, tools, APIKEY)
+    let intent = 'consulta'
+
+    // Loop de tool use (no máx. 1 ação)
+    if (resp?.stop_reason === 'tool_use') {
+      const toolUse = (resp.content || []).find((b: any) => b.type === 'tool_use')
+      let toolResultText = 'Não foi possível concluir.'
+      if (toolUse?.name === 'confirmar_presenca') {
+        intent = 'presenca'
+        const mid = String(toolUse.input?.meeting_id || '')
+        const status = (String(toolUse.input?.status || 'confirmado') === 'ausente') ? 'ausente' : 'confirmado'
+        const mt = upcoming.find((x: any) => String(x.id) === mid)
+        if (mt) {
+          try {
+            await db.from('meeting_rsvps').upsert({ client_id: mt.client_id, meeting_id: mt.id, member_email: email, member_name: name, status, source: 'whatsapp', updated_at: new Date().toISOString() }, { onConflict: 'meeting_id,member_email' })
+            toolResultText = `Presença registrada: ${status} na reunião "${mt.title}" (${brDate(mt.date)}).`
+          } catch (e: any) { toolResultText = 'Erro ao registrar presença: ' + (e?.message || e) }
+        } else {
+          toolResultText = 'Reunião não encontrada entre as suas próximas reuniões.'
+        }
+      }
+      messages.push({ role: 'assistant', content: resp.content })
+      messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUse?.id, content: toolResultText }] })
+      resp = await callClaude(system, messages, tools, APIKEY)
+    }
+
+    let reply = textOf(resp) || 'Posso te ajudar com suas reuniões, materiais, ações, atas e deliberações. É só perguntar!'
+    reply = reply.slice(0, 1400)
+
+    await sendText({ to: fromE164, body: reply })
+    try { await db.from('whatsapp_inbound_logs').insert({ client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'out', body: reply.slice(0, 1000), intent }) } catch (_) {}
+
+    return replyTwiml()
+  } catch (e) {
+    // Nunca estoura para a Twilio (evita reentrega). Loga e responde vazio.
+    try { console.error('whatsapp-inbound erro:', (e as Error).message) } catch (_) {}
+    return new Response('<Response></Response>', { status: 200, headers: { 'Content-Type': 'text/xml' } })
+  }
+})
