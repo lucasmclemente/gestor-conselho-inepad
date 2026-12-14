@@ -139,15 +139,26 @@ serve(async (req) => {
       return replyTwiml()
     }
 
-    // Próximas reuniões
-    const proximas = upcoming.slice(0, 6).map((m: any) => ({
-      id: m.id, titulo: m.title, data: brDate(m.date), hora: String(m.time || '').slice(0, 5), tipo: m.type || '', local: m.type === 'Online' ? (m.link || '') : (m.address || m.link || ''),
+    // Nome do conselho (cliente) de cada reunião — para rotular quando há mais de um
+    const cids = Array.from(new Set(mine.map((m: any) => m.client_id).filter(Boolean)))
+    const nameByClient = new Map<string, string>()
+    if (cids.length) {
+      const { data: cl } = await db.from('clients').select('client_id, name').in('client_id', cids)
+      for (const c of (cl || [])) nameByClient.set(c.client_id, c.name || c.client_id)
+    }
+    const conselhoDe = (m: any) => nameByClient.get(m.client_id) || m.client_id || ''
+    const multiConselhos = cids.length > 1
+
+    // Próximas reuniões (horizonte amplo p/ o assistente responder por período/conselho)
+    const proximas = upcoming.slice(0, 15).map((m: any) => ({
+      id: m.id, conselho: conselhoDe(m), titulo: m.title, data: brDate(m.date), hora: String(m.time || '').slice(0, 5), tipo: m.type || '', local: m.type === 'Online' ? (m.link || '') : (m.address || m.link || ''),
     }))
 
     // Resumo dos materiais da PRÓXIMA reunião (reusa o resumo por IA já gravado)
     const next = upcoming[0]
     const resumoMateriais = next ? {
       reuniao: next.title,
+      conselho: conselhoDe(next),
       geral: String(next.ai_materials_summary || '').slice(0, 1500) || null,
       pautas: (Array.isArray(next.pautas) ? next.pautas : []).filter((p: any) => p?.ai_summary).map((p: any) => ({ pauta: p.title || p.tema || '', resumo: String(p.ai_summary).slice(0, 700) })).slice(0, 8),
     } : null
@@ -159,7 +170,7 @@ serve(async (req) => {
       for (const a of (Array.isArray(m.acoes) ? m.acoes : [])) {
         const resps = Array.isArray(a?.resps) ? a.resps : (a?.resp ? [a.resp] : [])
         if (resps.some((r: any) => names.has(norm(r))) && !isDone(a?.status)) {
-          acoes.push({ titulo: a.title || '(sem título)', prazo: a.date ? brDate(a.date) : null, status: a.status || 'Pendente', reuniao: m.title })
+          acoes.push({ titulo: a.title || '(sem título)', prazo: a.date ? brDate(a.date) : null, status: a.status || 'Pendente', reuniao: m.title, conselho: conselhoDe(m) })
         }
       }
     }
@@ -171,7 +182,7 @@ serve(async (req) => {
       const m = comAta[0]; const ata = m.atas[m.atas.length - 1]
       const pName = voterNameNa(m, (Array.isArray(m.participants) ? m.participants.map((p: any) => p?.name) : []))
       const token = await signToken({ m: m.id, a: ata.id, v: pName, e: email, exp: Date.now() + TOKEN_TTL_MS, k: 'ata' })
-      ultimaAta = { reuniao: m.title, data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
+      ultimaAta = { reuniao: m.title, conselho: conselhoDe(m), data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
     }
 
     // Deliberações abertas para votar (link seguro) + últimas decididas
@@ -191,11 +202,11 @@ serve(async (req) => {
           const payload: Record<string, unknown> = { m: m.id, v: vName, e: email, exp: Date.now() + TOKEN_TTL_MS }
           if (d?.id != null) payload.d = d.id; else payload.di = i
           const token = await signToken(payload)
-          delibAbertas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, link: `${APP_ORIGIN}/?votetoken=${encodeURIComponent(token)}` })
+          delibAbertas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, conselho: conselhoDe(m), link: `${APP_ORIGIN}/?votetoken=${encodeURIComponent(token)}` })
         } else if (votedKey) {
           const tally: Record<string, number> = {}
           for (const val of Object.values(votes)) { const kk = String(val); tally[kk] = (tally[kk] || 0) + 1 }
-          delibDecididas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, meu_voto: votes[votedKey], apuracao: tally })
+          delibDecididas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, conselho: conselhoDe(m), meu_voto: votes[votedKey], apuracao: tally })
         }
       }
     }
@@ -203,6 +214,8 @@ serve(async (req) => {
     const contexto = {
       conselheiro: name,
       hoje: brDate(td),
+      multi_conselhos: multiConselhos,
+      total_proximas_reunioes: upcoming.length,
       proximas_reunioes: proximas,
       resumo_materiais_proxima_reuniao: resumoMateriais,
       acoes_em_aberto: acoes.slice(0, 20),
@@ -216,9 +229,11 @@ serve(async (req) => {
 REGRAS:
 - Use SOMENTE os dados do CONTEXTO abaixo (são os dados do próprio conselheiro). Se algo não estiver no contexto, diga que não encontrou e ofereça o que você sabe ajudar.
 - Você ajuda com: próximas reuniões, resumo dos materiais, ações em aberto, última ata e deliberações. Nada fora disso.
+- Se "multi_conselhos" for true, o conselheiro atua em MAIS DE UM conselho: SEMPRE identifique o conselho (campo "conselho") de cada reunião/ação/ata/deliberação e, quando listar, agrupe ou rotule por conselho. Se ele pedir de um conselho específico, filtre por esse conselho.
+- "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
 - Para VOTAR numa deliberação ou APROVAR a ata, NUNCA peça login nem registre o voto por aqui: envie o LINK seguro que está no contexto (link de voto / link da ata). Diga que é só tocar no link.
 - Para CONFIRMAR PRESENÇA numa reunião, use a ferramenta "confirmar_presenca" com o id da reunião correspondente (os ids estão em proximas_reunioes). Só use a ferramenta se o conselheiro pedir para confirmar/avisar presença.
-- Não invente datas, números ou decisões. Não dê parecer jurídico. Use no máximo ~6 linhas e, quando útil, bullets curtos.
+- Não invente datas, números ou decisões. Não dê parecer jurídico. Use no máximo ~8 linhas e, quando útil, bullets curtos.
 
 CONTEXTO (JSON):
 ${JSON.stringify(contexto)}`
