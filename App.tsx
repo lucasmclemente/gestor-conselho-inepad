@@ -2192,6 +2192,7 @@ const App = () => {
 
   // WhatsApp: salva telefone + opt-in (LGPD) de um membro JÁ existente — Adm/SuperAdmin.
   // Escrita direta em members (RLS "Admins can manage their own client members" permite).
+  const [waEdit, setWaEdit] = useState<any>(null);
   const [waEditSaving, setWaEditSaving] = useState(false);
   const saveWaMember = async () => {
     if (!waEdit) return;
