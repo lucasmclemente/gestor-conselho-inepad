@@ -22,9 +22,9 @@ export const WHATSAPP_TEMPLATES = {
   // Lembrete: a reunião "{{1}}" é amanhã, {{2}} às {{3}} ({{4}}). ... ?reuniao={{5}}
   lembrete_reuniao: 'HX12c0b6cf7aa5005f7ccb6623c44eb7e9',
   // Olá {{1}}! Você tem {{2}} pendência(s) no plano de ação do Conselho {{3}}. ...
-  // Digest proativo semanal (whatsapp-weekly-digest). Preencher o HX após aprovação
-  // da Meta — ou setar o secret WHATSAPP_DIGEST_CONTENTSID (tem prioridade).
-  digest_pendencias: '',
+  // Digest proativo semanal (whatsapp-weekly-digest). Submetido à Meta 14/12/2026
+  // (Utility, pt_BR). O secret WHATSAPP_DIGEST_CONTENTSID, se setado, tem prioridade.
+  digest_pendencias: 'HXe960edc01f6cb3dcf08e965f78f79032',
 } as const;
 
 // Template sem variáveis, usado pelo botão "Enviar teste" (send-whatsapp-test).
