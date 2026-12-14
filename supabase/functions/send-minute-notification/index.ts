@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
 import { safeAppOrigin } from "../_shared/appOrigin.ts"
 import { signToken } from "../_shared/votetoken.ts"
+import { notifyWhatsappMany, waVar, waDate, type WaRecipient } from "../_shared/notifyWhatsapp.ts"
 
 const ALLOWED_ORIGINS = [
   'https://conselho.inepadconsulting.com', 'https://app.boardplan.com.br',
@@ -84,7 +85,7 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
       { auth: { autoRefreshToken: false, persistSession: false } }
     )
-    const { data: meeting } = await admin.from('meetings').select('client_id, participants, atas').eq('id', meetingId).maybeSingle()
+    const { data: meeting } = await admin.from('meetings').select('client_id, title, date, participants, atas').eq('id', meetingId).maybeSingle()
     if (!meeting) return new Response(JSON.stringify({ error: 'Reunião não encontrada.' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     // Isolamento de tenant: a reunião tem que ser do cliente do solicitante (ou multi-empresa/Super)
     if (!isSuper && (!hasClientAccess(meeting.client_id) || !WRITER_ROLES.includes(effRoleFor(meeting.client_id)))) {
@@ -114,6 +115,7 @@ serve(async (req) => {
       try { await admin.from('meetings').update({ atas: allAtas }).eq('id', meetingId) } catch (_) { /* não bloqueia o e-mail */ }
     }
 
+    const waRecipients: WaRecipient[] = []
     const emailPromises = safeRecipients.map(async (user: any) => {
 
       // Botão de aprovação individual (token assinado, sem login)
@@ -121,6 +123,11 @@ serve(async (req) => {
       if (resolvedAtaId != null) {
         const token = await signToken({ m: meetingId, a: resolvedAtaId, v: user.name, e: user.email, exp, k: 'ata' })
         const approveUrl = `${origin}/?atatoken=${encodeURIComponent(token)}`
+        // WhatsApp (aditivo): mesmo token; o template abre https://app.boardplan.com.br/?ata=<token>
+        if (user?.email) waRecipients.push({
+          email: user.email,
+          variables: { '1': waVar(meeting.title || meetingTitle || 'Reunião do Conselho'), '2': waDate(meeting.date), '3': token },
+        })
         approveBtn = `
           <div style="margin: 20px 0; padding: 18px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; text-align: center;">
             <p style="margin: 0 0 12px; font-size: 13px; color: #92400e; font-weight: bold;">Esta ata depende da sua aprovação.</p>
@@ -198,7 +205,11 @@ serve(async (req) => {
     })
 
     const results = await Promise.all(emailPromises)
-    return new Response(JSON.stringify({ count: results.length, ataId: resolvedAtaId, approvers: safeRecipients.map((u: any) => u.name) }), {
+    // WhatsApp só quando há ata com aprovação (o template é "ata disponível, aprove em <link>")
+    const whatsapp = waRecipients.length > 0
+      ? await notifyWhatsappMany(admin, { clientId: meeting.client_id, meetingId, template: 'ata_publicada', recipients: waRecipients })
+      : null
+    return new Response(JSON.stringify({ count: results.length, ataId: resolvedAtaId, approvers: safeRecipients.map((u: any) => u.name), whatsapp }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       status: 200,
     })

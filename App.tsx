@@ -47,7 +47,8 @@ const App = () => {
     try { return new URLSearchParams(window.location.search).get('pautamat'); } catch { return null; }
   });
   const [ataToken] = useState<string | null>(() => {
-    try { return new URLSearchParams(window.location.search).get('atatoken'); } catch { return null; }
+    // ?atatoken= (link do e-mail) ou ?ata= (link do template de WhatsApp) — mesmo token assinado
+    try { const q = new URLSearchParams(window.location.search); return q.get('atatoken') || q.get('ata'); } catch { return null; }
   });
   const [sealCode] = useState<string | null>(() => {
     try { return new URLSearchParams(window.location.search).get('selo'); } catch { return null; }
@@ -174,7 +175,7 @@ const App = () => {
   const [commentValue, setCommentValue] = useState('');
   const [commentSaving, setCommentSaving] = useState(false);
   const [editingRespsKey, setEditingRespsKey] = useState<string | null>(null);
-  const [newUserForm, setnewUserForm] = useState({ name: '', email: '', role: 'Conselheiro', password: '', client_id: '' });
+  const [newUserForm, setnewUserForm] = useState({ name: '', email: '', role: 'Conselheiro', password: '', client_id: '', phone: '', wa_opt_in: false });
   const [clientProfile, setClientProfile] = useState<any>(null);
   const [clientProfileForm, setClientProfileForm] = useState({ name: '', logo_url: '' });
   const [savingClientProfile, setSavingClientProfile] = useState(false);
@@ -195,6 +196,7 @@ const App = () => {
   const [creatingClient, setCreatingClient] = useState(false);
   const [deletingClient, setDeletingClient] = useState(false);
   const [exportingClient, setExportingClient] = useState(false);
+  const [waTesting, setWaTesting] = useState(false);
 
   // Perfil Assistente — gestão de materiais via Edge Function (sem acesso direto às reuniões)
   const [assistantMeetings, setAssistantMeetings] = useState<any[]>([]);
@@ -771,7 +773,7 @@ const App = () => {
       }
       if (isControllerLike) setActiveMenu('minhas-pautas');
       if (isCertifier) setActiveMenu('certificacao');
-      const memberCols = 'id, name, email, role, client_id, created_at, secretary_clients, conselho_member, client_roles, board_seats';
+      const memberCols = 'id, name, email, role, client_id, created_at, secretary_clients, conselho_member, client_roles, board_seats, phone, wa_opt_in';
       let mQuery = supabase.from('meetings').select('*');
       let lQuery = supabase.from('audit_logs').select('*');
       // Filtra por cliente exceto quando o SuperAdmin está na visão "Consolidado Geral"
@@ -2138,6 +2140,8 @@ const App = () => {
           password: newUserForm.password,
           role: newUserForm.role,
           client_id: clientId,
+          phone: newUserForm.phone || null,
+          wa_opt_in: !!newUserForm.wa_opt_in,
           created_by: currentUser.name
         },
         headers: { Authorization: `Bearer ${accessToken}` }
@@ -2166,7 +2170,7 @@ const App = () => {
 
       setUsers(prev => [...prev, membroVerificado].sort((a, b) => a.name.localeCompare(b.name)));
       addLog('Cadastro', `Novo membro: ${membroVerificado.name} (${membroVerificado.role}) — ${clientId}`);
-      setnewUserForm({ name: '', email: '', role: 'Conselheiro', password: '', client_id: '' });
+      setnewUserForm({ name: '', email: '', role: 'Conselheiro', password: '', client_id: '', phone: '', wa_opt_in: false });
       alert(`✅ Membro ${membroVerificado.name} cadastrado com sucesso!`);
     } catch (err: any) {
       alert("Erro ao cadastrar: " + (err.message || "Verifique se a Edge Function 'create-user' está publicada."));
@@ -2184,6 +2188,29 @@ const App = () => {
     setUsers(prev => prev.map((x: any) => x.id === u.id ? { ...x, role: newRole } : x));
     addLog('Configuração', `Perfil de ${u.name} alterado para ${newRole}`);
     alert(`✅ Perfil de ${u.name} alterado para "${newRole}".\n\nLembre-o de sair e entrar novamente para o novo acesso valer.`);
+  };
+
+  // WhatsApp: salva telefone + opt-in (LGPD) de um membro JÁ existente — Adm/SuperAdmin.
+  // Escrita direta em members (RLS "Admins can manage their own client members" permite).
+  const [waEdit, setWaEdit] = useState<any>(null);
+  const [waEditSaving, setWaEditSaving] = useState(false);
+  const saveWaMember = async () => {
+    if (!waEdit) return;
+    setWaEditSaving(true);
+    try {
+      const phone = String(waEdit.phone || '').trim() || null;
+      const optIn = !!waEdit.wa_opt_in && !!phone; // opt-in sem telefone não faz sentido
+      const patch: any = { phone, wa_opt_in: optIn, wa_opt_in_at: optIn ? new Date().toISOString() : null };
+      const { error } = await supabase.from('members').update(patch).eq('id', waEdit.id);
+      if (error) throw new Error(error.message);
+      setUsers(prev => prev.map((x: any) => x.id === waEdit.id ? { ...x, phone, wa_opt_in: optIn } : x));
+      addLog('Configuração', `WhatsApp de ${waEdit.name}: ${phone ? (optIn ? 'telefone + opt-in' : 'telefone (sem opt-in)') : 'removido'}`);
+      setWaEdit(null);
+    } catch (e: any) {
+      alert('Erro ao salvar WhatsApp: ' + (e?.message || e));
+    } finally {
+      setWaEditSaving(false);
+    }
   };
 
   // Secretário multi-cliente: abre/salva a atribuição de clientes (apenas SuperAdmin)
@@ -2775,6 +2802,41 @@ const App = () => {
       addLog('Configuração', `Comitês ${newVal ? 'ativado' : 'desativado'} para ${managedClientId}`);
     }
   };
+
+  const toggleManagedWhatsApp = async () => {
+    if (!managedClientId) return;
+    const newVal = !managedClientProfile?.whatsapp_enabled;
+    const payload = {
+      client_id: managedClientId,
+      name: managedClientForm.name || managedClientId,
+      logo_url: managedClientForm.logo_url || '',
+      whatsapp_enabled: newVal
+    };
+    const { data, error } = await supabase.from('clients').upsert(payload, { onConflict: 'client_id' }).select().single();
+    if (!error && data) {
+      setManagedClientProfile(data);
+      setAllClientsList(prev => prev.map((c: any) => c.client_id === managedClientId ? data : c));
+      addLog('Configuração', `WhatsApp ${newVal ? 'ativado' : 'desativado'} para ${managedClientId}`);
+    }
+  };
+
+  // Teste de envio do WhatsApp (SuperAdmin): dispara 'hello_world' p/ um número — valida os secrets da Meta.
+  const sendWhatsAppTest = async () => {
+    const to = window.prompt('Enviar WhatsApp de teste (template "hello_world") para qual número?\nCom DDD, ex: 16988135491');
+    if (!to) return;
+    setWaTesting(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('send-whatsapp-test', { body: { to, template: 'hello_world', lang: 'en_US' } });
+      if (error) throw new Error(error.message);
+      if (data?.error) throw new Error(data.error);
+      alert(data?.ok ? `✅ Enviado! (id: ${data.wam_id || '—'})\nConfira o WhatsApp do número.` : `Falhou: ${data?.error || 'erro desconhecido'}`);
+    } catch (e: any) {
+      alert('Erro ao enviar: ' + (e?.message || e));
+    } finally {
+      setWaTesting(false);
+    }
+  };
+
   const toggleManagedComiteCobranca = async () => {
     if (!managedClientId) return;
     const newVal = !managedClientProfile?.committee_auto_charge;
@@ -7349,6 +7411,36 @@ const App = () => {
                             )}
                           </div>
 
+                          {/* Add-on: WhatsApp (avisos) */}
+                          <div className="border-t border-slate-100 pt-5 space-y-3">
+                            <h4 className="text-[10px] font-bold uppercase text-slate-400 tracking-widest flex items-center gap-2">
+                              <MessageSquare size={13} className="text-amber-600" /> Add-on: WhatsApp
+                            </h4>
+                            <div className="flex items-center justify-between p-4 bg-slate-50 rounded-xl border border-slate-200">
+                              <div>
+                                <p className="text-sm font-bold text-slate-800 italic">Avisos por WhatsApp — {managedClientForm.name || managedClientId}</p>
+                                <p className="text-[10px] text-slate-400 font-normal not-italic mt-0.5">Espelha os e-mails (convocações, atas, alertas) por WhatsApp aos conselheiros que autorizaram. O e-mail continua sendo o canal oficial; o WhatsApp é reforço.</p>
+                              </div>
+                              <button onClick={toggleManagedWhatsApp} className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none ${managedClientProfile?.whatsapp_enabled ? 'bg-amber-600' : 'bg-slate-200'}`}>
+                                <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition-transform duration-200 ${managedClientProfile?.whatsapp_enabled ? 'translate-x-6' : 'translate-x-1'}`} />
+                              </button>
+                            </div>
+                            {managedClientProfile?.whatsapp_enabled
+                              ? <p className="text-[10px] text-emerald-600 font-bold not-italic flex items-center gap-1.5"><CheckCircle2 size={12} /> Add-on ativo — conselheiros com telefone + opt-in recebem avisos por WhatsApp</p>
+                              : <p className="text-[10px] text-slate-400 font-normal not-italic">Add-on inativo — só e-mail</p>}
+                            {isSuper && (
+                              <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-slate-200 mt-1">
+                                <div className="pr-3">
+                                  <p className="text-sm font-bold text-slate-800 italic">Enviar WhatsApp de teste</p>
+                                  <p className="text-[10px] text-slate-400 font-normal not-italic mt-0.5">Dispara o template "hello_world" para um número (valida os secrets da Meta). Só SuperAdmin.</p>
+                                </div>
+                                <button onClick={sendWhatsAppTest} disabled={waTesting} className="shrink-0 px-4 py-2 bg-slate-900 text-amber-500 rounded-lg font-bold text-[10px] uppercase tracking-widest disabled:opacity-50">
+                                  {waTesting ? 'Enviando...' : 'Enviar teste'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
                           {/* Segurança: MFA (2FA) obrigatório por cliente */}
                           <div className="border-t border-slate-100 pt-5 space-y-3">
                             <h4 className="text-[10px] font-bold uppercase text-slate-400 tracking-widest flex items-center gap-2">
@@ -7481,6 +7573,16 @@ const App = () => {
                             {isSuper && <option value="SuperAdmin">SuperAdmin</option>}
                           </select>
                         </div>
+                        {clientProfile?.whatsapp_enabled && (
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5"><MessageSquare size={11} className="text-amber-600" /> WhatsApp (opcional)</label>
+                            <input type="tel" placeholder="Telefone com DDD, ex: 16988887777" className="w-full p-3 border border-slate-200 rounded-lg text-sm font-bold outline-none focus:border-amber-500 transition-colors" value={newUserForm.phone} onChange={e => setnewUserForm({ ...newUserForm, phone: e.target.value })} />
+                            <label className="flex items-center gap-2 mt-1.5 cursor-pointer">
+                              <input type="checkbox" checked={newUserForm.wa_opt_in} onChange={e => setnewUserForm({ ...newUserForm, wa_opt_in: e.target.checked })} className="accent-amber-600" />
+                              <span className="text-[11px] text-slate-600 font-normal not-italic">Autoriza receber avisos por WhatsApp (opt-in — LGPD)</span>
+                            </label>
+                          </div>
+                        )}
                         <div className="space-y-1">
                           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Empresa (Client ID)</label>
                           {isSuper ? (
@@ -7536,6 +7638,11 @@ const App = () => {
                                     <Building2 size={12} /> Clientes{(u.secretary_clients?.length ? ` (${u.secretary_clients.length})` : '')}
                                   </button>
                                 )}
+                                {clientProfile?.whatsapp_enabled && (
+                                  <button onClick={() => setWaEdit({ id: u.id, name: u.name, phone: u.phone || '', wa_opt_in: !!u.wa_opt_in })} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[9px] font-bold uppercase tracking-wider border transition-all not-italic ${u.phone && u.wa_opt_in ? 'border-emerald-200 text-emerald-600 hover:border-emerald-400' : 'border-slate-200 text-slate-400 hover:border-amber-400 hover:text-amber-600'}`} title="Telefone + autorização (opt-in) para avisos por WhatsApp">
+                                    <MessageSquare size={12} /> {u.phone && u.wa_opt_in ? 'WhatsApp ✓' : 'WhatsApp'}
+                                  </button>
+                                )}
                                 <button onClick={async () => {
                                   if (window.confirm(`Remover ${u.name}?\n\nO login também será excluído, liberando o e-mail para novo cadastro.`)) {
                                     const { data, error } = await supabase.functions.invoke('delete-member', { body: { userId: u.id } });
@@ -7564,6 +7671,32 @@ const App = () => {
           )}
         </div>
       </main>
+      {waEdit && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setWaEdit(null)}>
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6 space-y-4" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <MessageSquare size={18} className="text-amber-600" />
+              <h3 className="text-lg font-bold text-slate-800 italic">Avisos por WhatsApp</h3>
+            </div>
+            <p className="text-xs text-slate-500 leading-relaxed">Membro: <strong className="text-slate-700">{waEdit.name}</strong>. O WhatsApp é um aviso adicional ao e-mail (mesmo link seguro). Só é enviado com telefone preenchido <strong>e</strong> autorização marcada.</p>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Telefone (com DDD)</label>
+              <input type="tel" autoFocus placeholder="Ex: 16988887777" className="w-full p-3 border border-slate-200 rounded-lg text-sm font-bold outline-none focus:border-amber-500 transition-colors" value={waEdit.phone} onChange={e => setWaEdit({ ...waEdit, phone: e.target.value })} />
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={waEdit.wa_opt_in} onChange={e => setWaEdit({ ...waEdit, wa_opt_in: e.target.checked })} className="accent-amber-600" />
+              <span className="text-[11px] text-slate-600 font-normal not-italic">Autoriza receber avisos por WhatsApp (opt-in — LGPD)</span>
+            </label>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <button onClick={() => { setWaEdit({ ...waEdit, phone: '', wa_opt_in: false }); }} className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-red-500 transition-colors">Limpar</button>
+              <div className="flex gap-2">
+                <button onClick={() => setWaEdit(null)} className="px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest text-slate-500 hover:bg-slate-100 transition-colors">Cancelar</button>
+                <button disabled={waEditSaving} onClick={saveWaMember} className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10px] uppercase tracking-widest transition-all disabled:opacity-50">{waEditSaving ? 'Salvando...' : 'Salvar'}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {isConvocationOpen && <ConvocationModal />}
       {critModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setCritModal(null)}>
