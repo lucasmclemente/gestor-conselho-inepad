@@ -55,7 +55,7 @@ serve(async (req) => {
   const isSuper = role === 'SuperAdmin'
 
   try {
-    const { meetingId, delibIndex, delibId, voteType } = await req.json()
+    const { meetingId, delibIndex, delibId, voteType, justification } = await req.json()
     if (!meetingId || !['Favor', 'Contra', 'Abstenção'].includes(voteType)) {
       return new Response(JSON.stringify({ error: 'Parâmetros inválidos.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
@@ -86,7 +86,11 @@ serve(async (req) => {
     if (!voterName) return new Response(JSON.stringify({ error: 'Você não é um votante elegível desta deliberação.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
     const votes = { ...(delib.votes || {}), [voterName]: voteType }
-    let updatedDelib: any = { ...delib, votes }
+    // Justificativa opcional do voto (por votante)
+    const just = typeof justification === 'string' ? justification.trim().slice(0, 1000) : ''
+    const voteNotes = { ...(delib.voteNotes || {}) }
+    if (just) voteNotes[voterName] = just; else delete voteNotes[voterName]
+    let updatedDelib: any = { ...delib, votes, voteNotes }
 
     // Aprovada -> vira ação (uma única vez)
     let newAcoes = meeting.acoes || []

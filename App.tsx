@@ -160,6 +160,7 @@ const App = () => {
   const [tmpAcao, setTmpAcao] = useState({ title: '', resps: [] as string[], resp: '', date: '', status: 'Pendente', obs: '', priority: 'Média' });
   const [tmpGlobalAcao, setTmpGlobalAcao] = useState({ title: '', resps: [] as string[], date: '', meetingId: '', obs: '', priority: 'Média' });
   const [tmpDelib, setTmpDelib] = useState({ title: '', voters: [] as string[], votes: {} as any });
+  const [voteJust, setVoteJust] = useState<Record<string, string>>({}); // justificativa opcional do voto (por deliberação)
   const [editingObsKey, setEditingObsKey] = useState<string | null>(null);
   const [obsInputValue, setObsInputValue] = useState('');
   // MFA (2FA): porta de segurança entre a sessão e o app
@@ -3176,11 +3177,11 @@ const App = () => {
   };
 
   // Voto em deliberação extraordinária — via Edge Function segura (qualquer votante elegível)
-  const handleExtraVote = async (delibId: number, voteType: 'Favor' | 'Contra' | 'Abstenção') => {
+  const handleExtraVote = async (delibId: number, voteType: 'Favor' | 'Contra' | 'Abstenção', justification?: string) => {
     const container = findExtraContainer();
     if (!container) return;
     const { data, error } = await supabase.functions.invoke('register-vote', {
-      body: { meetingId: container.id, delibId, voteType },
+      body: { meetingId: container.id, delibId, voteType, justification: justification ?? '' },
     });
     if (error || data?.error) { alert('Erro ao registrar voto: ' + (error?.message || data?.error)); return; }
     setMeetings((prev: any) => prev.map((m: any) => m.id === container.id ? { ...container, deliberacoes: data.deliberacoes, ...(data.acoes ? { acoes: data.acoes } : {}) } : m));
@@ -3295,12 +3296,12 @@ const App = () => {
   }, [pendingVote, currentUser, meetings]);
 
   // --- LÓGICA DE VOTAÇÃO ---
-  const handleRegisterVote = async (delibIndex: number, voteType: 'Favor' | 'Contra' | 'Abstenção') => {
+  const handleRegisterVote = async (delibIndex: number, voteType: 'Favor' | 'Contra' | 'Abstenção', justification?: string) => {
     if (!currentMeeting.id) { alert('Salve a reunião antes de registrar votos.'); return; }
     const delibTitle = (currentMeeting.deliberacoes || [])[delibIndex]?.title || '';
     // Voto registrado via Edge Function segura (permite voto individual de qualquer votante elegível)
     const { data, error } = await supabase.functions.invoke('register-vote', {
-      body: { meetingId: currentMeeting.id, delibIndex, voteType },
+      body: { meetingId: currentMeeting.id, delibIndex, voteType, justification: justification ?? '' },
     });
     if (error || data?.error) { alert('Erro ao registrar voto: ' + (error?.message || data?.error)); return; }
     const updatedMeeting = { ...currentMeeting, deliberacoes: data.deliberacoes, ...(data.acoes ? { acoes: data.acoes } : {}) };
@@ -5313,20 +5314,28 @@ const App = () => {
                                   </div>
                                 )}
                                 {/* Painel de voto do usuário */}
-                                {canUserVote && (
-                                  <div className="mx-5 my-3 p-4 bg-amber-50 rounded-xl border border-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div>
-                                      <span className="text-[9px] font-black uppercase text-amber-700 tracking-widest">Seu voto</span>
-                                      {userVote && <p className="text-[9px] text-amber-600 font-normal not-italic mt-0.5">Registrado: <strong>{userVote}</strong> — clique em outro para alterar</p>}
-                                      {!userVote && <p className="text-[9px] text-amber-500/70 font-normal not-italic mt-0.5">Selecione sua posição abaixo</p>}
+                                {canUserVote && (() => {
+                                  const vjKey = `inm-${currentMeeting.id}-${i}`;
+                                  const existingNote = (myVoterName && (d.voteNotes || {})[myVoterName]) || '';
+                                  const noteVal = voteJust[vjKey] !== undefined ? voteJust[vjKey] : existingNote;
+                                  return (
+                                  <div className="mx-5 my-3 p-4 bg-amber-50 rounded-xl border border-amber-100">
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                      <div>
+                                        <span className="text-[9px] font-black uppercase text-amber-700 tracking-widest">Seu voto</span>
+                                        {userVote && <p className="text-[9px] text-amber-600 font-normal not-italic mt-0.5">Registrado: <strong>{userVote}</strong> — clique em outro para alterar</p>}
+                                        {!userVote && <p className="text-[9px] text-amber-500/70 font-normal not-italic mt-0.5">Selecione sua posição abaixo</p>}
+                                      </div>
+                                      <div className="flex gap-2 flex-wrap">
+                                        <button onClick={() => handleRegisterVote(i, 'Favor', noteVal)} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[9px] font-bold uppercase transition-all shadow-sm ${userVote === 'Favor' ? 'bg-emerald-600 text-white ring-2 ring-emerald-300' : 'bg-white border border-slate-200 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50'}`}><ThumbsUp size={12} /> Favor</button>
+                                        <button onClick={() => handleRegisterVote(i, 'Contra', noteVal)} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[9px] font-bold uppercase transition-all shadow-sm ${userVote === 'Contra' ? 'bg-red-600 text-white ring-2 ring-red-300' : 'bg-white border border-slate-200 text-slate-500 hover:border-red-300 hover:text-red-600 hover:bg-red-50'}`}><ThumbsDown size={12} /> Contra</button>
+                                        <button onClick={() => handleRegisterVote(i, 'Abstenção', noteVal)} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[9px] font-bold uppercase transition-all shadow-sm ${userVote === 'Abstenção' ? 'bg-slate-600 text-white ring-2 ring-slate-300' : 'bg-white border border-slate-200 text-slate-500 hover:border-slate-400 hover:bg-slate-50'}`}><CircleSlash size={12} /> Abster</button>
+                                      </div>
                                     </div>
-                                    <div className="flex gap-2 flex-wrap">
-                                      <button onClick={() => handleRegisterVote(i, 'Favor')} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[9px] font-bold uppercase transition-all shadow-sm ${userVote === 'Favor' ? 'bg-emerald-600 text-white ring-2 ring-emerald-300' : 'bg-white border border-slate-200 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 hover:bg-emerald-50'}`}><ThumbsUp size={12} /> Favor</button>
-                                      <button onClick={() => handleRegisterVote(i, 'Contra')} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[9px] font-bold uppercase transition-all shadow-sm ${userVote === 'Contra' ? 'bg-red-600 text-white ring-2 ring-red-300' : 'bg-white border border-slate-200 text-slate-500 hover:border-red-300 hover:text-red-600 hover:bg-red-50'}`}><ThumbsDown size={12} /> Contra</button>
-                                      <button onClick={() => handleRegisterVote(i, 'Abstenção')} className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-[9px] font-bold uppercase transition-all shadow-sm ${userVote === 'Abstenção' ? 'bg-slate-600 text-white ring-2 ring-slate-300' : 'bg-white border border-slate-200 text-slate-500 hover:border-slate-400 hover:bg-slate-50'}`}><CircleSlash size={12} /> Abster</button>
-                                    </div>
+                                    <textarea value={noteVal} onChange={e => setVoteJust(p => ({ ...p, [vjKey]: e.target.value }))} rows={2} maxLength={1000} placeholder="Justificativa do voto (opcional) — registrada junto ao seu voto" className="mt-3 w-full text-[11px] not-italic font-normal p-2.5 border border-amber-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-200 resize-none placeholder:text-amber-400/60" />
                                   </div>
-                                )}
+                                  );
+                                })()}
                                 {/* Votantes + placar */}
                                 <div className="p-5 border-t border-slate-50 flex flex-col sm:flex-row gap-5">
                                   <div className="flex-1">
@@ -5369,6 +5378,16 @@ const App = () => {
                                         );
                                       })}
                                     </div>
+                                    {Object.keys(d.voteNotes || {}).some((k: string) => voters.includes(k) && (d.voteNotes || {})[k]) && (
+                                      <div className="mt-3 space-y-1.5">
+                                        <span className="text-[9px] font-bold uppercase text-slate-400 tracking-wider not-italic">Justificativas</span>
+                                        {voters.filter((v: string) => (d.voteNotes || {})[v]).map((v: string) => (
+                                          <div key={v} className="text-[10px] not-italic font-normal text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5">
+                                            <strong className="text-slate-700">{v}:</strong> {(d.voteNotes || {})[v]}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
                                   {voters.length > 0 && (
                                     <div className="flex sm:flex-col gap-2 flex-wrap">
@@ -8092,16 +8111,22 @@ const App = () => {
                   <span className={`px-3 py-1 rounded-full text-[9px] uppercase font-bold ${r.cls}`}>{r.label}</span>
                 </div>
 
-                {myName ? (
+                {myName ? (() => {
+                  const vjKey = `ext-${d.id}`;
+                  const existingNote = (myName && (d.voteNotes || {})[myName]) || '';
+                  const noteVal = voteJust[vjKey] !== undefined ? voteJust[vjKey] : existingNote;
+                  return (
                   <div className="bg-white border border-slate-200 rounded-xl p-4">
                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Seu voto ({myName})</p>
                     <div className="flex gap-2">
-                      <button onClick={() => handleExtraVote(d.id, 'Favor')} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all ${myVote === 'Favor' ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-200 text-slate-500 hover:border-emerald-300 hover:text-emerald-600'}`}><ThumbsUp size={13} /> Favor</button>
-                      <button onClick={() => handleExtraVote(d.id, 'Contra')} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all ${myVote === 'Contra' ? 'bg-red-600 text-white' : 'bg-white border border-slate-200 text-slate-500 hover:border-red-300 hover:text-red-600'}`}><ThumbsDown size={13} /> Contra</button>
-                      <button onClick={() => handleExtraVote(d.id, 'Abstenção')} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all ${myVote === 'Abstenção' ? 'bg-slate-600 text-white' : 'bg-white border border-slate-200 text-slate-500 hover:border-slate-400'}`}><CircleSlash size={13} /> Abster</button>
+                      <button onClick={() => handleExtraVote(d.id, 'Favor', noteVal)} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all ${myVote === 'Favor' ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-200 text-slate-500 hover:border-emerald-300 hover:text-emerald-600'}`}><ThumbsUp size={13} /> Favor</button>
+                      <button onClick={() => handleExtraVote(d.id, 'Contra', noteVal)} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all ${myVote === 'Contra' ? 'bg-red-600 text-white' : 'bg-white border border-slate-200 text-slate-500 hover:border-red-300 hover:text-red-600'}`}><ThumbsDown size={13} /> Contra</button>
+                      <button onClick={() => handleExtraVote(d.id, 'Abstenção', noteVal)} className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-[10px] font-bold uppercase transition-all ${myVote === 'Abstenção' ? 'bg-slate-600 text-white' : 'bg-white border border-slate-200 text-slate-500 hover:border-slate-400'}`}><CircleSlash size={13} /> Abster</button>
                     </div>
+                    <textarea value={noteVal} onChange={e => setVoteJust(p => ({ ...p, [vjKey]: e.target.value }))} rows={2} maxLength={1000} placeholder="Justificativa do voto (opcional) — registrada junto ao seu voto" className="mt-3 w-full text-[11px] not-italic font-normal p-2.5 border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-200 resize-none placeholder:text-slate-400" />
                   </div>
-                ) : (
+                  );
+                })() : (
                   <p className="text-[10px] text-slate-400 italic bg-white border border-slate-200 rounded-xl p-4">Você não está na lista de votantes desta deliberação.</p>
                 )}
 
@@ -8109,12 +8134,15 @@ const App = () => {
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Votantes ({r.voted}/{r.total})</p>
                   {voters.length === 0 && <p className="text-[10px] text-slate-300 italic">Nenhum votante.</p>}
                   {voters.map((v) => (
-                    <div key={v} className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50 last:border-0">
-                      <span className="text-sm font-bold text-slate-700 italic flex items-center gap-2"><span className="w-5 h-5 rounded-full bg-slate-900 text-amber-400 flex items-center justify-center text-[8px] font-black shrink-0">{v[0]}</span>{v}</span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${votes[v] === 'Favor' ? 'bg-emerald-100 text-emerald-700' : votes[v] === 'Contra' ? 'bg-red-100 text-red-700' : votes[v] === 'Abstenção' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-600 border border-amber-100'}`}>{votes[v] || 'Pendente'}</span>
-                        {canEdit && <button onClick={() => updateExtraDelibVoters(d.id, voters.filter(x => x !== v))} className="text-slate-300 hover:text-red-500" title="Remover votante"><X size={13} /></button>}
+                    <div key={v} className="py-1.5 border-b border-slate-50 last:border-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-slate-700 italic flex items-center gap-2"><span className="w-5 h-5 rounded-full bg-slate-900 text-amber-400 flex items-center justify-center text-[8px] font-black shrink-0">{v[0]}</span>{v}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full ${votes[v] === 'Favor' ? 'bg-emerald-100 text-emerald-700' : votes[v] === 'Contra' ? 'bg-red-100 text-red-700' : votes[v] === 'Abstenção' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-600 border border-amber-100'}`}>{votes[v] || 'Pendente'}</span>
+                          {canEdit && <button onClick={() => updateExtraDelibVoters(d.id, voters.filter(x => x !== v))} className="text-slate-300 hover:text-red-500" title="Remover votante"><X size={13} /></button>}
+                        </div>
                       </div>
+                      {(d.voteNotes || {})[v] && <p className="text-[10px] not-italic font-normal text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 mt-1 ml-7">{(d.voteNotes || {})[v]}</p>}
                     </div>
                   ))}
                   {canEdit && availableToAdd.length > 0 && (
