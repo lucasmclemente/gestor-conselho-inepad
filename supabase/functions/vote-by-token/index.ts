@@ -37,7 +37,7 @@ serve(async (req) => {
   const admin = createClient(Deno.env.get('SUPABASE_URL') ?? '', SECRET, { auth: { autoRefreshToken: false, persistSession: false } })
 
   try {
-    const { token, action, choice } = await req.json()
+    const { token, action, choice, justification } = await req.json()
     const payload = await verifyToken(token || '')
     if (!payload) return json({ error: 'Link inválido ou expirado.' }, 401)
 
@@ -49,7 +49,7 @@ serve(async (req) => {
     if (!delib) return json({ error: 'Deliberação não encontrada.' }, 404)
 
     if (action === 'info') {
-      return json({ ok: true, title: delib.title, voter: payload.v, currentVote: (delib.votes || {})[payload.v] || null })
+      return json({ ok: true, title: delib.title, voter: payload.v, currentVote: (delib.votes || {})[payload.v] || null, currentNote: (delib.voteNotes || {})[payload.v] || '' })
     }
 
     if (action === 'cast') {
@@ -58,7 +58,11 @@ serve(async (req) => {
       if (!['Favor', 'Contra', 'Abstenção'].includes(choice)) return json({ error: 'Opção inválida.' }, 400)
       if (!(delib.voters || []).includes(payload.v)) return json({ error: 'Você não está na lista de votantes desta deliberação.' }, 403)
       const votes = { ...(delib.votes || {}), [payload.v]: choice }
-      let updatedDelib: any = { ...delib, votes }
+      // Justificativa opcional do voto (por votante)
+      const just = typeof justification === 'string' ? justification.trim().slice(0, 1000) : ''
+      const voteNotes = { ...(delib.voteNotes || {}) }
+      if (just) voteNotes[payload.v] = just; else delete voteNotes[payload.v]
+      let updatedDelib: any = { ...delib, votes, voteNotes }
       let acoes = meeting.acoes || []
       const wasGenerated = !!updatedDelib.actionGenerated
       if (deliberationApproved(updatedDelib) && !wasGenerated) {

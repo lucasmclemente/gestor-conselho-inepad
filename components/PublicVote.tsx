@@ -8,13 +8,14 @@ export const PublicVote: React.FC<{ token: string }> = ({ token }) => {
   const [errMsg, setErrMsg] = useState('');
   const [casting, setCasting] = useState(false);
   const [chosen, setChosen] = useState('');
+  const [justification, setJustification] = useState('');
 
   useEffect(() => {
     (async () => {
       try {
         const { data, error } = await supabase.functions.invoke('vote-by-token', { body: { token, action: 'info' } });
         if (error || data?.error) throw new Error(error?.message || data?.error);
-        setInfo(data); setStatus('ready');
+        setInfo(data); setJustification(data?.currentNote || ''); setStatus('ready');
       } catch (e: any) { setErrMsg(e?.message || 'Link inválido ou expirado.'); setStatus('error'); }
     })();
   }, [token]);
@@ -22,7 +23,7 @@ export const PublicVote: React.FC<{ token: string }> = ({ token }) => {
   const cast = async (choice: string) => {
     setCasting(true);
     try {
-      const { data, error } = await supabase.functions.invoke('vote-by-token', { body: { token, action: 'cast', choice } });
+      const { data, error } = await supabase.functions.invoke('vote-by-token', { body: { token, action: 'cast', choice, justification } });
       if (error || data?.error) throw new Error(error?.message || data?.error);
       setChosen(choice); setStatus('done');
     } catch (e: any) { setErrMsg(e?.message || 'Erro ao registrar o voto.'); setStatus('error'); }
@@ -42,6 +43,10 @@ export const PublicVote: React.FC<{ token: string }> = ({ token }) => {
             <>
               <div className="bg-slate-50 border border-slate-200 border-l-4 border-l-amber-600 rounded-lg p-4 italic font-bold text-slate-800">"{info.title}"</div>
               <p className="text-xs text-slate-500 my-4">Registrando o voto de <b className="text-slate-800">{info.voter}</b>{info.currentVote ? <span> — voto atual: <b>{info.currentVote}</b> (pode alterar abaixo)</span> : null}</p>
+              <div className="mb-4">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Justificativa (opcional)</label>
+                <textarea value={justification} onChange={e => setJustification(e.target.value)} rows={3} maxLength={1000} placeholder="Se quiser, explique seu voto. É registrada junto com a sua escolha." className="mt-1 w-full text-sm p-3 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-200 resize-none" />
+              </div>
               <div className="flex flex-col gap-3">
                 <button disabled={casting} onClick={() => cast('Favor')} className="py-4 rounded-lg font-bold uppercase tracking-wider text-white bg-emerald-600 hover:bg-emerald-700 transition-all disabled:opacity-50">👍 A Favor</button>
                 <button disabled={casting} onClick={() => cast('Contra')} className="py-4 rounded-lg font-bold uppercase tracking-wider text-white bg-red-600 hover:bg-red-700 transition-all disabled:opacity-50">👎 Contra</button>
