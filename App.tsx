@@ -773,7 +773,7 @@ const App = () => {
       }
       if (isControllerLike) setActiveMenu('minhas-pautas');
       if (isCertifier) setActiveMenu('certificacao');
-      const memberCols = 'id, name, email, role, client_id, created_at, secretary_clients, conselho_member, client_roles, board_seats';
+      const memberCols = 'id, name, email, role, client_id, created_at, secretary_clients, conselho_member, client_roles, board_seats, phone, wa_opt_in';
       let mQuery = supabase.from('meetings').select('*');
       let lQuery = supabase.from('audit_logs').select('*');
       // Filtra por cliente exceto quando o SuperAdmin está na visão "Consolidado Geral"
@@ -2188,6 +2188,28 @@ const App = () => {
     setUsers(prev => prev.map((x: any) => x.id === u.id ? { ...x, role: newRole } : x));
     addLog('Configuração', `Perfil de ${u.name} alterado para ${newRole}`);
     alert(`✅ Perfil de ${u.name} alterado para "${newRole}".\n\nLembre-o de sair e entrar novamente para o novo acesso valer.`);
+  };
+
+  // WhatsApp: salva telefone + opt-in (LGPD) de um membro JÁ existente — Adm/SuperAdmin.
+  // Escrita direta em members (RLS "Admins can manage their own client members" permite).
+  const [waEditSaving, setWaEditSaving] = useState(false);
+  const saveWaMember = async () => {
+    if (!waEdit) return;
+    setWaEditSaving(true);
+    try {
+      const phone = String(waEdit.phone || '').trim() || null;
+      const optIn = !!waEdit.wa_opt_in && !!phone; // opt-in sem telefone não faz sentido
+      const patch: any = { phone, wa_opt_in: optIn, wa_opt_in_at: optIn ? new Date().toISOString() : null };
+      const { error } = await supabase.from('members').update(patch).eq('id', waEdit.id);
+      if (error) throw new Error(error.message);
+      setUsers(prev => prev.map((x: any) => x.id === waEdit.id ? { ...x, phone, wa_opt_in: optIn } : x));
+      addLog('Configuração', `WhatsApp de ${waEdit.name}: ${phone ? (optIn ? 'telefone + opt-in' : 'telefone (sem opt-in)') : 'removido'}`);
+      setWaEdit(null);
+    } catch (e: any) {
+      alert('Erro ao salvar WhatsApp: ' + (e?.message || e));
+    } finally {
+      setWaEditSaving(false);
+    }
   };
 
   // Secretário multi-cliente: abre/salva a atribuição de clientes (apenas SuperAdmin)
@@ -7615,6 +7637,11 @@ const App = () => {
                                     <Building2 size={12} /> Clientes{(u.secretary_clients?.length ? ` (${u.secretary_clients.length})` : '')}
                                   </button>
                                 )}
+                                {clientProfile?.whatsapp_enabled && (
+                                  <button onClick={() => setWaEdit({ id: u.id, name: u.name, phone: u.phone || '', wa_opt_in: !!u.wa_opt_in })} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[9px] font-bold uppercase tracking-wider border transition-all not-italic ${u.phone && u.wa_opt_in ? 'border-emerald-200 text-emerald-600 hover:border-emerald-400' : 'border-slate-200 text-slate-400 hover:border-amber-400 hover:text-amber-600'}`} title="Telefone + autorização (opt-in) para avisos por WhatsApp">
+                                    <MessageSquare size={12} /> {u.phone && u.wa_opt_in ? 'WhatsApp ✓' : 'WhatsApp'}
+                                  </button>
+                                )}
                                 <button onClick={async () => {
                                   if (window.confirm(`Remover ${u.name}?\n\nO login também será excluído, liberando o e-mail para novo cadastro.`)) {
                                     const { data, error } = await supabase.functions.invoke('delete-member', { body: { userId: u.id } });
@@ -7643,6 +7670,32 @@ const App = () => {
           )}
         </div>
       </main>
+      {waEdit && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setWaEdit(null)}>
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6 space-y-4" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <MessageSquare size={18} className="text-amber-600" />
+              <h3 className="text-lg font-bold text-slate-800 italic">Avisos por WhatsApp</h3>
+            </div>
+            <p className="text-xs text-slate-500 leading-relaxed">Membro: <strong className="text-slate-700">{waEdit.name}</strong>. O WhatsApp é um aviso adicional ao e-mail (mesmo link seguro). Só é enviado com telefone preenchido <strong>e</strong> autorização marcada.</p>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Telefone (com DDD)</label>
+              <input type="tel" autoFocus placeholder="Ex: 16988887777" className="w-full p-3 border border-slate-200 rounded-lg text-sm font-bold outline-none focus:border-amber-500 transition-colors" value={waEdit.phone} onChange={e => setWaEdit({ ...waEdit, phone: e.target.value })} />
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={waEdit.wa_opt_in} onChange={e => setWaEdit({ ...waEdit, wa_opt_in: e.target.checked })} className="accent-amber-600" />
+              <span className="text-[11px] text-slate-600 font-normal not-italic">Autoriza receber avisos por WhatsApp (opt-in — LGPD)</span>
+            </label>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <button onClick={() => { setWaEdit({ ...waEdit, phone: '', wa_opt_in: false }); }} className="text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-red-500 transition-colors">Limpar</button>
+              <div className="flex gap-2">
+                <button onClick={() => setWaEdit(null)} className="px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest text-slate-500 hover:bg-slate-100 transition-colors">Cancelar</button>
+                <button disabled={waEditSaving} onClick={saveWaMember} className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[10px] uppercase tracking-widest transition-all disabled:opacity-50">{waEditSaving ? 'Salvando...' : 'Salvar'}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {isConvocationOpen && <ConvocationModal />}
       {critModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setCritModal(null)}>
