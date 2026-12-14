@@ -50,7 +50,7 @@ function participa(meeting: any, email: string, name: string): boolean {
 }
 
 async function callClaude(system: string, messages: any[], tools: any[] | undefined, apiKey: string): Promise<any> {
-  const body: any = { model: MODEL, max_tokens: 700, system, messages }
+  const body: any = { model: MODEL, max_tokens: 1200, system, messages }
   if (tools && tools.length) body.tools = tools
   const resp = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -233,7 +233,7 @@ REGRAS:
 - "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
 - Para VOTAR numa deliberação ou APROVAR a ata, NUNCA peça login nem registre o voto por aqui: envie o LINK seguro que está no contexto (link de voto / link da ata). Diga que é só tocar no link.
 - Para CONFIRMAR PRESENÇA numa reunião, use a ferramenta "confirmar_presenca" com o id da reunião correspondente (os ids estão em proximas_reunioes). Só use a ferramenta se o conselheiro pedir para confirmar/avisar presença.
-- Não invente datas, números ou decisões. Não dê parecer jurídico. Use no máximo ~8 linhas e, quando útil, bullets curtos.
+- Não invente datas, números ou decisões. Não dê parecer jurídico. Seja conciso (é WhatsApp), mas quando o conselheiro pedir uma LISTA (reuniões, ações, deliberações) liste TODOS os itens pedidos, em bullets curtos, sem cortar no meio.
 
 CONTEXTO (JSON):
 ${JSON.stringify(contexto)}`
@@ -272,7 +272,7 @@ ${JSON.stringify(contexto)}`
     }
 
     let reply = textOf(resp) || 'Posso te ajudar com suas reuniões, materiais, ações, atas e deliberações. É só perguntar!'
-    reply = reply.slice(0, 1400)
+    reply = reply.slice(0, 3800)
 
     await sendText({ to: fromE164, body: reply })
     try { await db.from('whatsapp_inbound_logs').insert({ client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'out', body: reply.slice(0, 1000), intent }) } catch (_) {}
