@@ -74,11 +74,12 @@ serve(async (req) => {
     const fromRaw = String(params['From'] || '').replace(/^whatsapp:/i, '')
     const bodyText = String(params['Body'] || '').trim()
 
-    // 1) Assinatura da Twilio (fail-closed)
+    // 1) Assinatura da Twilio (fail-closed) — WA_DEBUG=1 permite diagnosticar sem bloquear
+    const DEBUG = Deno.env.get('WA_DEBUG') === '1'
     const AUTH = Deno.env.get('TWILIO_AUTH_TOKEN') || ''
     const url = (Deno.env.get('WHATSAPP_INBOUND_URL') || req.url)
     const sigOk = await twilioSignatureOk(url, params, req.headers.get('X-Twilio-Signature') || '', AUTH)
-    if (!sigOk) return new Response('forbidden', { status: 403 })
+    if (!sigOk && !DEBUG) return new Response('forbidden', { status: 403 })
 
     if (!fromRaw || !bodyText) return replyTwiml()
     const fromE164 = toE164BR(fromRaw)
@@ -90,6 +91,7 @@ serve(async (req) => {
     // 2) Identidade: membros com opt-in cujo telefone casa (normalizado)
     const { data: optedMembers } = await db.from('members').select('name, email, client_id, phone, wa_opt_in').eq('wa_opt_in', true).not('phone', 'is', null).limit(5000)
     const matched = (optedMembers || []).filter((m: any) => toE164BR(m.phone) === fromE164)
+
     if (!matched.length) {
       await sendText({ to: fromE164, body: 'Olá! Não reconheço este número no Boardplan. Se você é conselheiro(a), peça à secretaria para cadastrar seu WhatsApp (com autorização de avisos). Assim poderei te ajudar com reuniões, materiais, ações, atas e deliberações.' })
       return replyTwiml()
@@ -100,16 +102,42 @@ serve(async (req) => {
 
     try { await db.from('whatsapp_inbound_logs').insert({ client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'in', body: bodyText.slice(0, 1000) }) } catch (_) {}
 
-    // 3) Reuniões do conselheiro (últimos 60 dias + futuras) nos clientes dele
+    // 3) Reuniões ONDE O CONSELHEIRO É PARTICIPANTE (por e-mail), em QUALQUER cliente.
+    // Uma pessoa pode ter o cadastro num tenant e participar de reuniões de outro (ex.: SuperAdmin,
+    // multi-empresa). Buscamos por containment no jsonb participants — não pelo client do cadastro.
     const cutoff = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString().slice(0, 10)
-    const { data: meetingsRaw } = await db.from('meetings')
-      .select('id, client_id, title, date, time, type, link, address, participants, pautas, acoes, atas, deliberacoes, ai_materials_summary')
-      .in('client_id', clientIds).gte('date', cutoff).order('date', { ascending: true }).limit(300)
-    const mine = (meetingsRaw || []).filter((m: any) => participa(m, email, name))
+    const emails = Array.from(new Set(matched.map((m: any) => String(m.email || '')).filter(Boolean).flatMap((e: string) => [e, e.toLowerCase()])))
+    const byId = new Map<string, any>()
+    for (const em of emails) {
+      const { data } = await db.from('meetings')
+        .select('id, client_id, title, date, time, type, link, address, participants, pautas, acoes, atas, deliberacoes, ai_materials_summary')
+        .filter('participants', 'cs', JSON.stringify([{ email: em }]))
+        .gte('date', cutoff).order('date', { ascending: true }).limit(300)
+      for (const m of (data || [])) if (!byId.has(m.id)) byId.set(m.id, m)
+    }
+    const mine = Array.from(byId.values()).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)))
+
+    // Nome(s) do conselheiro válidos PARA CADA reunião (o nome no participante pode diferir do cadastro)
+    const myNames = new Set<string>(matched.map((m: any) => norm(m.name)).filter(Boolean))
+    const nomesNa = (m: any): Set<string> => {
+      const s = new Set<string>(myNames)
+      for (const p of (Array.isArray(m?.participants) ? m.participants : [])) {
+        if (emails.includes(String(p?.email || '').toLowerCase()) && p?.name) s.add(norm(p.name))
+      }
+      return s
+    }
+    const voterNameNa = (m: any, voters: any[]): string => {
+      const names = nomesNa(m)
+      return voters.find((v: any) => names.has(norm(v))) || name
+    }
 
     const td = today()
     const upcoming = mine.filter((m: any) => String(m.date) >= td)
-    const past = mine.filter((m: any) => String(m.date) < td)
+
+    if (DEBUG) {
+      await sendText({ to: fromE164, body: `DEBUG3 email=${email} mine=${mine.length} upcoming=${upcoming.length} clientesDasReunioes=${JSON.stringify(Array.from(new Set(mine.map((m: any) => m.client_id))))}` })
+      return replyTwiml()
+    }
 
     // Próximas reuniões
     const proximas = upcoming.slice(0, 6).map((m: any) => ({
@@ -124,12 +152,13 @@ serve(async (req) => {
       pautas: (Array.isArray(next.pautas) ? next.pautas : []).filter((p: any) => p?.ai_summary).map((p: any) => ({ pauta: p.title || p.tema || '', resumo: String(p.ai_summary).slice(0, 700) })).slice(0, 8),
     } : null
 
-    // Ações em aberto (responsável por nome)
+    // Ações em aberto (responsável por nome — resolvido por reunião)
     const acoes: any[] = []
     for (const m of mine) {
+      const names = nomesNa(m)
       for (const a of (Array.isArray(m.acoes) ? m.acoes : [])) {
         const resps = Array.isArray(a?.resps) ? a.resps : (a?.resp ? [a.resp] : [])
-        if (resps.some((r: any) => norm(r) === norm(name)) && !isDone(a?.status)) {
+        if (resps.some((r: any) => names.has(norm(r))) && !isDone(a?.status)) {
           acoes.push({ titulo: a.title || '(sem título)', prazo: a.date ? brDate(a.date) : null, status: a.status || 'Pendente', reuniao: m.title })
         }
       }
@@ -140,7 +169,8 @@ serve(async (req) => {
     const comAta = [...mine].filter((m: any) => Array.isArray(m.atas) && m.atas.length).sort((a: any, b: any) => String(b.date).localeCompare(String(a.date)))
     if (comAta.length) {
       const m = comAta[0]; const ata = m.atas[m.atas.length - 1]
-      const token = await signToken({ m: m.id, a: ata.id, v: name, e: email, exp: Date.now() + TOKEN_TTL_MS, k: 'ata' })
+      const pName = voterNameNa(m, (Array.isArray(m.participants) ? m.participants.map((p: any) => p?.name) : []))
+      const token = await signToken({ m: m.id, a: ata.id, v: pName, e: email, exp: Date.now() + TOKEN_TTL_MS, k: 'ata' })
       ultimaAta = { reuniao: m.title, data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
     }
 
@@ -148,23 +178,24 @@ serve(async (req) => {
     const delibAbertas: any[] = []
     const delibDecididas: any[] = []
     for (const m of mine) {
+      const names = nomesNa(m)
       const delibs = Array.isArray(m.deliberacoes) ? m.deliberacoes : []
       for (let i = 0; i < delibs.length; i++) {
         const d = delibs[i]
         const voters = Array.isArray(d?.voters) ? d.voters : []
         const votes = (d?.votes && typeof d.votes === 'object') ? d.votes : {}
-        const souVotante = voters.some((v: any) => norm(v) === norm(name))
-        if (!souVotante) continue
-        const jaVotei = votes[name] != null
-        if (!jaVotei && String(m.date) >= cutoff) {
-          const payload: Record<string, unknown> = { m: m.id, v: name, e: email, exp: Date.now() + TOKEN_TTL_MS }
+        if (!voters.some((v: any) => names.has(norm(v)))) continue
+        const votedKey = Object.keys(votes).find((k) => names.has(norm(k)))
+        if (!votedKey && String(m.date) >= cutoff) {
+          const vName = voters.find((v: any) => names.has(norm(v))) || name
+          const payload: Record<string, unknown> = { m: m.id, v: vName, e: email, exp: Date.now() + TOKEN_TTL_MS }
           if (d?.id != null) payload.d = d.id; else payload.di = i
           const token = await signToken(payload)
           delibAbertas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, link: `${APP_ORIGIN}/?votetoken=${encodeURIComponent(token)}` })
-        } else if (jaVotei) {
+        } else if (votedKey) {
           const tally: Record<string, number> = {}
           for (const val of Object.values(votes)) { const kk = String(val); tally[kk] = (tally[kk] || 0) + 1 }
-          delibDecididas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, meu_voto: votes[name], apuracao: tally })
+          delibDecididas.push({ titulo: d.title || 'Deliberação', reuniao: m.title, meu_voto: votes[votedKey], apuracao: tally })
         }
       }
     }
