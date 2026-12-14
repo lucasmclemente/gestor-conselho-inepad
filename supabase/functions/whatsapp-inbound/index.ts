@@ -100,8 +100,6 @@ serve(async (req) => {
     const email = matched[0].email
     const clientIds = Array.from(new Set(matched.map((m: any) => m.client_id).filter(Boolean)))
 
-    try { await db.from('whatsapp_inbound_logs').insert({ client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'in', body: bodyText.slice(0, 1000) }) } catch (_) {}
-
     // 3) Reuniões ONDE O CONSELHEIRO É PARTICIPANTE (por e-mail), em QUALQUER cliente.
     // Uma pessoa pode ter o cadastro num tenant e participar de reuniões de outro (ex.: SuperAdmin,
     // multi-empresa). Buscamos por containment no jsonb participants — não pelo client do cadastro.
@@ -180,7 +178,7 @@ serve(async (req) => {
       for (const a of (Array.isArray(m.acoes) ? m.acoes : [])) {
         const resps = Array.isArray(a?.resps) ? a.resps : (a?.resp ? [a.resp] : [])
         if (resps.some((r: any) => names.has(norm(r))) && !isDone(a?.status)) {
-          acoes.push({ titulo: a.title || '(sem título)', prazo: a.date ? brDate(a.date) : null, status: a.status || 'Pendente', reuniao: m.title, conselho: conselhoDe(m) })
+          acoes.push({ id: a.id, reuniao_id: m.id, titulo: a.title || '(sem título)', prazo: a.date ? brDate(a.date) : null, status: a.status || 'Pendente', reuniao: m.title, conselho: conselhoDe(m) })
         }
       }
     }
@@ -239,6 +237,15 @@ serve(async (req) => {
       }
     }
 
+    // Materiais disponíveis das próximas reuniões (para "me manda o material X")
+    const materiaisDisp = upcoming.slice(0, 8).map((m: any) => ({
+      reuniao: m.title, reuniao_id: m.id, conselho: conselhoDe(m),
+      materiais: [
+        ...(Array.isArray(m.materiais) ? m.materiais.map((x: any) => x?.name) : []),
+        ...(Array.isArray(m.pautas) ? m.pautas.flatMap((p: any) => Array.isArray(p?.materiais) ? p.materiais.map((x: any) => x?.name) : []) : []),
+      ].filter(Boolean),
+    })).filter((x: any) => x.materiais.length)
+
     const contexto = {
       conselheiro: name,
       hoje: brDate(td),
@@ -246,6 +253,7 @@ serve(async (req) => {
       total_proximas_reunioes: upcoming.length,
       proximas_reunioes: proximas,
       resumo_materiais_proxima_reuniao: resumoMateriais,
+      materiais_disponiveis: materiaisDisp,
       acoes_em_aberto: acoes.slice(0, 20),
       atas_pendentes_aprovacao: atasPendentes.slice(0, 10),
       ultima_ata: ultimaAta,
@@ -257,7 +265,10 @@ serve(async (req) => {
     const system = `Você é o assistente do Boardplan no WhatsApp, falando com o(a) conselheiro(a) ${name}. Responda em português do Brasil, de forma CURTA e direta (é WhatsApp), cordial e profissional.
 REGRAS:
 - Use SOMENTE os dados do CONTEXTO abaixo (são os dados do próprio conselheiro). Se algo não estiver no contexto, diga que não encontrou e ofereça o que você sabe ajudar.
-- Você ajuda com: próximas reuniões, resumo dos materiais, ações em aberto, última ata e deliberações. Nada fora disso.
+- Você ajuda com: próximas reuniões, resumo dos materiais, ações em aberto, última ata, deliberações, E TAMBÉM pode: concluir uma ação dele, adicionar uma observação numa ação dele, e enviar um material de reunião. Nada fora disso.
+- ESCRITA (concluir ação, adicionar observação): SEMPRE confirme ANTES e só chame a ferramenta DEPOIS que o conselheiro confirmar explicitamente (ex.: "sim", "pode", "confirmo"). NUNCA chame a ferramenta de escrita na primeira menção — primeiro repita o que vai fazer (ex.: a ação pelo título) e peça "responda SIM para confirmar". Enviar material NÃO precisa de confirmação (é só um documento que ele já pode ver).
+- Para identificar a ação, use "id" e "reuniao_id" de "acoes_em_aberto". Se houver ambiguidade (mais de uma ação parecida), PERGUNTE qual antes. Só dá para concluir/observar ações do próprio conselheiro (as que estão em acoes_em_aberto).
+- Para enviar material, use "materiais_disponiveis" (reuniao_id + nome do material). Se o material pedido não estiver lá, diga que não encontrou.
 - Se "multi_conselhos" for true, o conselheiro atua em MAIS DE UM conselho: SEMPRE identifique o conselho (campo "conselho") de cada reunião/ação/ata/deliberação e, quando listar, agrupe ou rotule por conselho. Se ele pedir de um conselho específico, filtre por esse conselho.
 - "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
 - "atas_pendentes_aprovacao" = atas que aguardam A APROVAÇÃO DESTE conselheiro (vazio = nenhuma pendente). Se ele perguntar "tenho ata pendente/para aprovar?", responda com base NESSA lista (não no "ultima_ata") e mande o link de cada uma.
@@ -269,36 +280,102 @@ REGRAS:
 CONTEXTO (JSON):
 ${JSON.stringify(contexto)}`
 
-    const tools = [{
-      name: 'confirmar_presenca',
-      description: 'Registra a confirmação de presença (ou ausência) do conselheiro numa reunião futura. Use o id de uma reunião listada em proximas_reunioes.',
-      input_schema: { type: 'object', properties: { meeting_id: { type: 'string', description: 'id da reunião' }, status: { type: 'string', enum: ['confirmado', 'ausente'], description: 'presença' } }, required: ['meeting_id'] },
-    }]
+    const tools = [
+      {
+        name: 'confirmar_presenca',
+        description: 'Registra a confirmação de presença (ou ausência) do conselheiro numa reunião futura. Use o id de uma reunião listada em proximas_reunioes.',
+        input_schema: { type: 'object', properties: { meeting_id: { type: 'string', description: 'id da reunião' }, status: { type: 'string', enum: ['confirmado', 'ausente'], description: 'presença' } }, required: ['meeting_id'] },
+      },
+      {
+        name: 'concluir_acao',
+        description: 'Marca uma ação do plano de ação do conselheiro como CONCLUÍDA. Só use APÓS o conselheiro confirmar. Use id e reuniao_id de acoes_em_aberto.',
+        input_schema: { type: 'object', properties: { reuniao_id: { type: 'string' }, acao_id: { type: 'string' } }, required: ['reuniao_id', 'acao_id'] },
+      },
+      {
+        name: 'adicionar_observacao_acao',
+        description: 'Adiciona uma observação/andamento a uma ação do conselheiro. Só use APÓS o conselheiro confirmar. Use id e reuniao_id de acoes_em_aberto.',
+        input_schema: { type: 'object', properties: { reuniao_id: { type: 'string' }, acao_id: { type: 'string' }, texto: { type: 'string', description: 'a observação a registrar' } }, required: ['reuniao_id', 'acao_id', 'texto'] },
+      },
+      {
+        name: 'enviar_material',
+        description: 'Gera o link para um material de uma reunião que o conselheiro pediu. Use reuniao_id e o nome do material de materiais_disponiveis. Não precisa de confirmação.',
+        input_schema: { type: 'object', properties: { reuniao_id: { type: 'string' }, material_nome: { type: 'string' } }, required: ['reuniao_id', 'material_nome'] },
+      },
+    ]
 
-    const messages: any[] = [{ role: 'user', content: bodyText }]
-    let resp = await callClaude(system, messages, tools, APIKEY)
+    // Memória curta de conversa (últimos 30 min) p/ confirmações e contexto ("sim", "a segunda")
+    let prior: any[] = []
+    try {
+      const since = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+      const { data: hist } = await db.from('whatsapp_inbound_logs').select('direction, body, created_at').eq('phone', fromE164).gte('created_at', since).order('created_at', { ascending: false }).limit(8)
+      const raw = (hist || []).slice().reverse().map((h: any) => ({ role: h.direction === 'in' ? 'user' : 'assistant', content: String(h.body || '') })).filter((m: any) => m.content)
+      for (const m of raw) { if (!prior.length && m.role === 'assistant') continue; const last = prior[prior.length - 1]; if (last && last.role === m.role) last.content += '\n' + m.content; else prior.push({ ...m }) }
+    } catch (_) {}
+
+    const messages: any[] = []
+    for (const m of [...prior, { role: 'user', content: bodyText }]) { const last = messages[messages.length - 1]; if (last && last.role === m.role) last.content += '\n' + m.content; else messages.push({ ...m }) }
+
     let intent = 'consulta'
+    const audit = async (clientId: string, details: string) => { try { await db.from('audit_logs').insert({ username: name, action: 'WhatsApp', details, client_id: clientId }) } catch (_) {} }
+    const freshMeetingUrl = async (url: string): Promise<string> => {
+      try { const mm = /\/(?:sign|public)\/meeting-files\/(.+?)(?:\?|$)/.exec(String(url || '')); if (mm && mm[1]) { const { data } = await db.storage.from('meeting-files').createSignedUrl(decodeURIComponent(mm[1]), 60 * 60 * 24 * 7); if (data?.signedUrl) return data.signedUrl } } catch (_) {}
+      return String(url || '')
+    }
 
-    // Loop de tool use (no máx. 1 ação)
-    if (resp?.stop_reason === 'tool_use') {
-      const toolUse = (resp.content || []).find((b: any) => b.type === 'tool_use')
-      let toolResultText = 'Não foi possível concluir.'
-      if (toolUse?.name === 'confirmar_presenca') {
+    const execTool = async (tu: any): Promise<string> => {
+      const inp = tu?.input || {}
+      const mt = mine.find((x: any) => String(x.id) === String(inp.reuniao_id || inp.meeting_id || ''))
+      if (tu?.name === 'confirmar_presenca') {
         intent = 'presenca'
-        const mid = String(toolUse.input?.meeting_id || '')
-        const status = (String(toolUse.input?.status || 'confirmado') === 'ausente') ? 'ausente' : 'confirmado'
-        const mt = upcoming.find((x: any) => String(x.id) === mid)
-        if (mt) {
-          try {
-            await db.from('meeting_rsvps').upsert({ client_id: mt.client_id, meeting_id: mt.id, member_email: email, member_name: name, status, source: 'whatsapp', updated_at: new Date().toISOString() }, { onConflict: 'meeting_id,member_email' })
-            toolResultText = `Presença registrada: ${status} na reunião "${mt.title}" (${brDate(mt.date)}).`
-          } catch (e: any) { toolResultText = 'Erro ao registrar presença: ' + (e?.message || e) }
+        const status = (String(inp.status || 'confirmado') === 'ausente') ? 'ausente' : 'confirmado'
+        const mp = upcoming.find((x: any) => String(x.id) === String(inp.meeting_id || ''))
+        if (!mp) return 'Reunião não encontrada entre as suas próximas reuniões.'
+        try { await db.from('meeting_rsvps').upsert({ client_id: mp.client_id, meeting_id: mp.id, member_email: email, member_name: name, status, source: 'whatsapp', updated_at: new Date().toISOString() }, { onConflict: 'meeting_id,member_email' }); await audit(mp.client_id, `Presença ${status} (WhatsApp) — ${mp.title}`); return `Presença registrada: ${status} em "${mp.title}" (${brDate(mp.date)}).` } catch (e: any) { return 'Erro ao registrar presença: ' + (e?.message || e) }
+      }
+      if (tu?.name === 'concluir_acao' || tu?.name === 'adicionar_observacao_acao') {
+        if (!mt) return 'Reunião da ação não encontrada.'
+        const names = nomesNa(mt)
+        const { data: fresh } = await db.from('meetings').select('acoes, client_id').eq('id', mt.id).maybeSingle()
+        const arr: any[] = Array.isArray(fresh?.acoes) ? fresh.acoes : (Array.isArray(mt.acoes) ? mt.acoes : [])
+        const j = arr.findIndex((a: any) => String(a?.id) === String(inp.acao_id || ''))
+        if (j < 0) return 'Ação não encontrada.'
+        const resps = Array.isArray(arr[j]?.resps) ? arr[j].resps : (arr[j]?.resp ? [arr[j].resp] : [])
+        if (!resps.some((r: any) => names.has(norm(r)))) return 'Essa ação não é sua — só posso alterar ações em que você é responsável.'
+        if (tu.name === 'concluir_acao') {
+          intent = 'concluir_acao'
+          arr[j].status = 'Concluída'
+          try { await db.from('meetings').update({ acoes: arr }).eq('id', mt.id); await audit(mt.client_id, `Ação concluída (WhatsApp): ${arr[j].title}`); return `Ação "${arr[j].title}" marcada como CONCLUÍDA.` } catch (e: any) { return 'Erro ao concluir: ' + (e?.message || e) }
         } else {
-          toolResultText = 'Reunião não encontrada entre as suas próximas reuniões.'
+          intent = 'observacao_acao'
+          const txt = String(inp.texto || '').trim()
+          if (!txt) return 'Observação vazia.'
+          arr[j].obs = `${arr[j].obs ? arr[j].obs + '\n' : ''}[${brDate(td)} via WhatsApp] ${txt}`
+          try { await db.from('meetings').update({ acoes: arr }).eq('id', mt.id); await audit(mt.client_id, `Observação na ação (WhatsApp): ${arr[j].title}`); return `Observação adicionada à ação "${arr[j].title}".` } catch (e: any) { return 'Erro ao salvar observação: ' + (e?.message || e) }
         }
       }
+      if (tu?.name === 'enviar_material') {
+        intent = 'material'
+        if (!mt) return 'Reunião não encontrada.'
+        const alvo = norm(inp.material_nome)
+        const todos: any[] = [...(Array.isArray(mt.materiais) ? mt.materiais : []), ...((Array.isArray(mt.pautas) ? mt.pautas : []).flatMap((p: any) => Array.isArray(p?.materiais) ? p.materiais : []))]
+        const found = todos.find((x: any) => x?.name && (norm(x.name) === alvo || norm(x.name).includes(alvo) || alvo.includes(norm(x.name))))
+        if (!found?.url) return 'Material não encontrado nessa reunião.'
+        const url = await freshMeetingUrl(found.url)
+        await audit(mt.client_id, `Material enviado (WhatsApp): ${found.name} — ${mt.title}`)
+        return `Material "${found.name}" (reunião "${mt.title}"): ${url}`
+      }
+      return 'Ação não reconhecida.'
+    }
+
+    let resp = await callClaude(system, messages, tools, APIKEY)
+    let rounds = 0
+    while (resp?.stop_reason === 'tool_use' && rounds < 2) {
+      rounds++
+      const toolUses = (resp.content || []).filter((b: any) => b.type === 'tool_use')
+      const results: any[] = []
+      for (const tu of toolUses) { const out = await execTool(tu); results.push({ type: 'tool_result', tool_use_id: tu.id, content: out }) }
       messages.push({ role: 'assistant', content: resp.content })
-      messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUse?.id, content: toolResultText }] })
+      messages.push({ role: 'user', content: results })
       resp = await callClaude(system, messages, tools, APIKEY)
     }
 
@@ -306,7 +383,12 @@ ${JSON.stringify(contexto)}`
     reply = reply.slice(0, 3800)
 
     await sendText({ to: fromE164, body: reply })
-    try { await db.from('whatsapp_inbound_logs').insert({ client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'out', body: reply.slice(0, 1000), intent }) } catch (_) {}
+    try {
+      await db.from('whatsapp_inbound_logs').insert([
+        { client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'in', body: bodyText.slice(0, 1000) },
+        { client_id: clientIds[0] || null, member_email: email, phone: fromE164, direction: 'out', body: reply.slice(0, 1000), intent },
+      ])
+    } catch (_) {}
 
     return replyTwiml()
   } catch (e) {
