@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
 import { buildICS, icsToBase64, ICSAttendee } from "../_shared/ics.ts"
+import { notifyWhatsappMany, waVar, waDate, type WaRecipient } from "../_shared/notifyWhatsapp.ts"
 
 const ALLOWED_ORIGINS = [
   'https://conselho.inepadconsulting.com', 'https://app.boardplan.com.br',
@@ -259,6 +260,25 @@ serve(async (req) => {
 
     const results = await Promise.allSettled(sends)
     const sent = results.filter((r) => r.status === 'fulfilled').length
+
+    // WhatsApp (ADITIVO ao e-mail): mesmo deep-link da convocação, só p/ quem tem opt-in.
+    // Nunca quebra o envio do e-mail (canal oficial). Mesma variável p/ todos (não é PII).
+    try {
+      const allRecips: string[] = Array.isArray(recipients) ? recipients : []
+      if (allRecips.length > 0 && meetingData?.id) {
+        let conselho = String(cid || '')
+        try { const { data: cRow } = await admin.from('clients').select('name').eq('client_id', cid).maybeSingle(); if (cRow?.name) conselho = cRow.name } catch (_) { /* usa o client_id */ }
+        const vars: Record<string, string> = {
+          '1': waVar(conselho),
+          '2': waVar(meetingData.title || 'Reunião do Conselho'),
+          '3': waDate(meetingData.date),
+          '4': waVar(String(meetingData.time || '').slice(0, 5) || '-'),
+          '5': waVar(meetingData.id),
+        }
+        const waRecipients: WaRecipient[] = allRecips.map((e: string) => ({ email: String(e), variables: vars }))
+        await notifyWhatsappMany(admin, { clientId: cid, meetingId: meetingData.id, template: 'convocacao_reuniao', recipients: waRecipients })
+      }
+    } catch (_) { /* WhatsApp é aditivo: nunca quebra a convocação */ }
 
     // Persiste o novo SEQUENCE para que o PRÓXIMO reenvio seja ainda maior (monotônico).
     if (willSendIcs && meetingData?.id) {
