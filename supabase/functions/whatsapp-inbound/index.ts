@@ -192,7 +192,8 @@ serve(async (req) => {
       const m = comAta[0]; const ata = m.atas[m.atas.length - 1]
       const pName = voterNameNa(m, (Array.isArray(m.participants) ? m.participants.map((p: any) => p?.name) : []))
       const token = await signToken({ m: m.id, a: ata.id, v: pName, e: email, exp: Date.now() + TOKEN_TTL_MS, k: 'ata' })
-      ultimaAta = { reuniao: m.title, conselho: conselhoDe(m), data: brDate(m.date), ata: ata.name || 'Ata', link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
+      const aprovSolicitada = !!(ata.approvalSentAt || (Array.isArray(ata.approvers) && ata.approvers.length))
+      ultimaAta = { reuniao: m.title, conselho: conselhoDe(m), data: brDate(m.date), ata: ata.name || 'Ata', aprovacao_solicitada: aprovSolicitada, link: `${APP_ORIGIN}/?atatoken=${encodeURIComponent(token)}` }
     }
 
     // Atas AGUARDANDO A APROVAÇÃO DESTE conselheiro (é aprovador, ainda não se manifestou, não fechada)
@@ -260,6 +261,7 @@ REGRAS:
 - Se "multi_conselhos" for true, o conselheiro atua em MAIS DE UM conselho: SEMPRE identifique o conselho (campo "conselho") de cada reunião/ação/ata/deliberação e, quando listar, agrupe ou rotule por conselho. Se ele pedir de um conselho específico, filtre por esse conselho.
 - "proximas_reunioes" já vem ordenada da mais próxima para a mais distante; "total_proximas_reunioes" diz quantas existem no total. Se houver muitas (ano todo agendado), mostre as mais próximas e diga que há outras — ofereça filtrar por mês/conselho. Não invente reuniões que não estejam na lista.
 - "atas_pendentes_aprovacao" = atas que aguardam A APROVAÇÃO DESTE conselheiro (vazio = nenhuma pendente). Se ele perguntar "tenho ata pendente/para aprovar?", responda com base NESSA lista (não no "ultima_ata") e mande o link de cada uma.
+- "ultima_ata" é só a ata mais recente, para consulta. Se "ultima_ata.aprovacao_solicitada" for false, NÃO diga "para aprovar" — ofereça o link apenas para consultar/baixar a ata. Só fale em aprovar quando a ata estiver em "atas_pendentes_aprovacao".
 - Para VOTAR numa deliberação ou APROVAR a ata, NUNCA peça login nem registre o voto por aqui: envie o LINK seguro que está no contexto (link de voto / link da ata / link da ata pendente). Diga que é só tocar no link.
 - Para CONFIRMAR PRESENÇA numa reunião, use a ferramenta "confirmar_presenca" com o id da reunião correspondente (os ids estão em proximas_reunioes). Só use a ferramenta se o conselheiro pedir para confirmar/avisar presença.
 - Não invente datas, números ou decisões. Não dê parecer jurídico. Seja conciso (é WhatsApp), mas quando o conselheiro pedir uma LISTA (reuniões, ações, deliberações) liste TODOS os itens pedidos, em bullets curtos, sem cortar no meio.
