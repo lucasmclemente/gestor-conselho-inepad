@@ -529,6 +529,11 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/cron-cobrar-comites/index.ts"
 
+[functions.whatsapp-weekly-digest]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/whatsapp-weekly-digest/index.ts"
+
 [functions.collect-readings]
 enabled = true
 verify_jwt = false
