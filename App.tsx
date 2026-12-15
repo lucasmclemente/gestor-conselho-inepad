@@ -3519,11 +3519,19 @@ const App = () => {
     setComiteAcoesLoading(true);
     try {
       const { data, error } = await supabase.rpc('comites_acoes');
-      if (!error) setComiteAcoes(data || []);
+      if (!error) {
+        // A RPC devolve todos os tenants p/ o SuperAdmin; escopa ao cliente ativo
+        // (mostra todos só no Consolidado Geral). Multi-empresa também fica no cliente selecionado.
+        const cid = activeClientId || currentUser?.client_id;
+        // Tolerante à ordem de deploy: se a RPC ainda não devolve client_id (migração não aplicada),
+        // não filtra (r.client_id == null). Com client_id, escopa ao cliente ativo.
+        const rows = (data || []).filter((r: any) => superAll || !cid || r.client_id == null || r.client_id === cid);
+        setComiteAcoes(rows);
+      }
     } catch (_) { /* silencioso */ }
     finally { setComiteAcoesLoading(false); }
   };
-  useEffect(() => { fetchComiteAcoes(); /* eslint-disable-next-line */ }, [committeesEnabled, activeComiteId, canSeeComitesMenu, activeClientId]);
+  useEffect(() => { fetchComiteAcoes(); /* eslint-disable-next-line */ }, [committeesEnabled, activeComiteId, canSeeComitesMenu, activeClientId, superAll]);
   // Conselheiro só tem a aba Acompanhamento; supervisor começa na Gestão
   useEffect(() => { if (!canSuperviseComites) setComiteTab('acompanhamento'); }, [canSuperviseComites]);
 
