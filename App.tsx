@@ -29,6 +29,7 @@ import { ComitesAcompanhamento } from './components/ComitesAcompanhamento';
 import { MfaGate, MfaManageModal } from './components/Mfa';
 import { Engajamento } from './components/Engajamento';
 import { Orgaos } from './components/Orgaos';
+import { alertaComSucessao, textoVencimento, diasParaVencer } from './services/mandatos';
 import { segmentTerms, SEGMENT_LABELS, normalizeSegment, type Segment } from './services/segmentTerms';
 import { SealVerify } from './components/SealVerify';
 import { Diretorio } from './components/Diretorio';
@@ -358,6 +359,21 @@ const App = () => {
   const canSuperviseComites = isAdm || isSec;
   // Segmento do cliente ativo (MVP Cooperativas e Filantrópicas): terminologia + menu Órgãos
   const segTerms = segmentTerms(clientProfile?.segment);
+  // Mandatos vigentes do cliente ativo (só segmentos institucionais) — alimenta o alerta de vencimento do Dashboard
+  const [mandatosVigentes, setMandatosVigentes] = useState<any[]>([]);
+  const segCid = superAll ? null : (activeClientId || currentUser?.client_id || null);
+  useEffect(() => {
+    if (!segTerms.pacoteInstitucional || !segCid) { setMandatosVigentes([]); return; }
+    let active = true;
+    supabase.from('orgao_mandatos').select('id, orgao_key, nome, cargo, inicio, fim, status')
+      .eq('client_id', segCid).eq('status', 'vigente')
+      .then(({ data }) => { if (active) setMandatosVigentes(data || []); });
+    return () => { active = false; };
+  }, [segTerms.pacoteInstitucional, segCid, activeMenu]);
+  const mandatosEmAlerta = mandatosVigentes
+    .filter((m: any) => alertaComSucessao(m, mandatosVigentes))
+    .sort((a: any, b: any) => (diasParaVencer(a) ?? 0) - (diasParaVencer(b) ?? 0));
+  const nomeOrgao = (key: string) => key === 'principal' ? segTerms.orgaoPrincipal : (comitesList.find((c: any) => String(c.id) === key)?.nome || 'Órgão');
   // Quem vê o menu/acompanhamento de Comitês = o Conselho (supervisores + Conselheiros)
   const canSeeComitesMenu = committeesEnabled && (canSuperviseComites || effectiveRole === 'Conselheiro' || effectiveRole === 'Conselheiro Consultivo');
   // Nome do espaço ativo (Conselho ou o comitê selecionado) — usado no seletor e no título
@@ -4446,6 +4462,7 @@ const App = () => {
                   segment={clientProfile?.segment}
                   committeesEnabled={!!clientProfile?.committees_enabled}
                   comites={comitesList}
+                  members={clientMembers}
                   canEdit={canSuperviseComites}
                   onComitesChange={setComitesList}
                   addLog={addLog}
@@ -4462,6 +4479,22 @@ const App = () => {
                       </select>
                     </div>
                   </div>
+                  {/* Mandatos vencendo (≤90 dias) ou vencidos — só segmentos institucionais */}
+                  {segTerms.pacoteInstitucional && !superAll && mandatosEmAlerta.length > 0 && (
+                    <button onClick={() => setActiveMenu('orgaos')} className="group w-full bg-white p-5 rounded-xl border border-amber-200 shadow-sm flex items-start gap-4 text-left transition-all hover:shadow-md hover:border-amber-300">
+                      <div className="p-3 rounded-lg bg-amber-100 text-amber-700"><Landmark /></div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1">Mandatos a renovar <ChevronRight size={12} className="opacity-0 group-hover:opacity-100 transition-opacity" /></p>
+                        <p className="text-sm font-bold text-slate-800 mt-1">{mandatosEmAlerta.length} mandato{mandatosEmAlerta.length === 1 ? '' : 's'} vencendo nos próximos 90 dias ou já vencido{mandatosEmAlerta.length === 1 ? '' : 's'}</p>
+                        <ul className="mt-2 space-y-1">
+                          {mandatosEmAlerta.slice(0, 4).map((m: any) => (
+                            <li key={m.id} className="text-xs text-slate-600"><b className="text-slate-800">{m.nome}</b> · {m.cargo} · {nomeOrgao(m.orgao_key)} — <span className={(diasParaVencer(m) ?? 0) <= 30 ? 'text-red-700 font-bold' : 'text-amber-800 font-bold'}>{textoVencimento(m)}</span></li>
+                          ))}
+                          {mandatosEmAlerta.length > 4 && <li className="text-xs text-slate-400">e mais {mandatosEmAlerta.length - 4}…</li>}
+                        </ul>
+                      </div>
+                    </button>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     {/* Concluídas — barra de progresso + atalho ao Plano de Ação concluído */}
                     <button onClick={() => { setFilterStatus(['Concluída']); setFilterResp('all'); setFilterOrigin('all'); setActiveMenu('plano-acao'); }} className="group bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex flex-col gap-3 text-left transition-all hover:shadow-md hover:border-amber-300">

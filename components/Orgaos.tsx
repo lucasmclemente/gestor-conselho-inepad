@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../services/supabaseClient';
-import { Landmark, Plus, Save, Wand2, ChevronDown, ChevronUp, Info, Loader2 } from 'lucide-react';
+import { Landmark, Plus, Save, Wand2, ChevronDown, ChevronUp, Info, Loader2, Users, FileDown, AlertTriangle } from 'lucide-react';
+import { Composicao } from './Composicao';
+import { type Mandato, alertaComSucessao, emExercicio } from '../services/mandatos';
+import { generateComposicaoPDF } from '../services/generateComposicaoPDF';
 import {
   segmentTerms, orgaoTipoLabel, ORGAO_TIPO_LABELS, SEGMENT_LABELS,
   type OrgaoTipo, type RegrasPadrao,
@@ -31,14 +34,17 @@ export const Orgaos: React.FC<{
   segment: any;
   committeesEnabled: boolean;
   comites: any[];
+  members: any[];
   canEdit: boolean;
   onComitesChange: (list: any[]) => void;
   addLog: (action: string, details: string) => void;
-}> = ({ clientId, clientName, segment, committeesEnabled, comites, canEdit, onComitesChange, addLog }) => {
+}> = ({ clientId, clientName, segment, committeesEnabled, comites, members, canEdit, onComitesChange, addLog }) => {
   const terms = segmentTerms(segment);
   const [regras, setRegras] = useState<Record<string, Regras>>({});
   const [loading, setLoading] = useState(true);
   const [aberto, setAberto] = useState<string | null>(null);
+  const [aba, setAba] = useState<'composicao' | 'regras'>('composicao');
+  const [mandatos, setMandatos] = useState<Mandato[]>([]);
   const [draft, setDraft] = useState<Regras>({});
   const [saving, setSaving] = useState(false);
   const [novoNome, setNovoNome] = useState('');
@@ -47,11 +53,15 @@ export const Orgaos: React.FC<{
   useEffect(() => {
     let active = true;
     setLoading(true);
-    supabase.from('orgao_regras').select('*').eq('client_id', clientId).then(({ data }) => {
+    Promise.all([
+      supabase.from('orgao_regras').select('*').eq('client_id', clientId),
+      supabase.from('orgao_mandatos').select('*').eq('client_id', clientId).order('inicio', { ascending: false }),
+    ]).then(([rg, md]) => {
       if (!active) return;
       const map: Record<string, Regras> = {};
-      (data || []).forEach((r: any) => { map[r.orgao_key] = r; });
+      (rg.data || []).forEach((r: any) => { map[r.orgao_key] = r; });
       setRegras(map);
+      setMandatos((md.data || []) as Mandato[]);
       setLoading(false);
     });
     return () => { active = false; };
@@ -65,11 +75,23 @@ export const Orgaos: React.FC<{
   const sugestao = (tipo: OrgaoTipo | null): RegrasPadrao =>
     tipo === null ? terms.regrasPrincipal : (terms.regrasPorTipo[tipo] || {});
 
-  const abrir = (key: string) => {
-    if (aberto === key) { setAberto(null); return; }
+  const abrir = (key: string, qual: 'composicao' | 'regras') => {
+    if (aberto === key && aba === qual) { setAberto(null); return; }
     setAberto(key);
+    setAba(qual);
     setDraft({ ...(regras[key] || {}) });
   };
+
+  const resumoComposicao = (key: string) => {
+    const vig = mandatos.filter(m => m.orgao_key === key && emExercicio(m));
+    const alertas = vig.filter(m => alertaComSucessao(m, mandatos));
+    return { n: vig.length, alertas: alertas.length };
+  };
+
+  const exportarPDF = () => generateComposicaoPDF({
+    clientName,
+    orgaos: orgaos.map(o => ({ nome: o.nome, tipo: o.tipoLabel, mandatos: mandatos.filter(m => m.orgao_key === o.key && emExercicio(m)) })),
+  });
 
   const salvarRegras = async (key: string, nome: string) => {
     setSaving(true);
@@ -122,6 +144,9 @@ export const Orgaos: React.FC<{
             {clientName} · {SEGMENT_LABELS[terms.segment]} — composição institucional e regras de cada órgão.
           </p>
         </div>
+        <button onClick={exportarPDF} disabled={loading} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-amber-500 text-[11px] font-bold uppercase tracking-widest disabled:opacity-40">
+          <FileDown size={14} /> Composição em PDF
+        </button>
       </div>
 
       {terms.fontePadroes && (
@@ -140,13 +165,18 @@ export const Orgaos: React.FC<{
             const isOpen = aberto === o.key;
             const sug = sugestao(o.tipo);
             const temSug = Object.values(sug).some(v => v !== null && v !== undefined);
+            const rc = resumoComposicao(o.key);
             return (
               <div key={o.key} className="bg-white rounded-xl border border-slate-200 shadow-sm">
                 <div className="flex flex-wrap items-center gap-4 p-5">
                   <div className="flex-1 min-w-[240px]">
                     <p className="text-[10px] font-bold uppercase tracking-widest text-amber-600">{o.tipoLabel}</p>
                     <p className="text-lg font-bold italic text-slate-900">{o.nome}</p>
-                    <p className="text-xs text-slate-500 mt-0.5">{resumo(r)}</p>
+                    <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-3">
+                      <span>{rc.n} membro{rc.n === 1 ? '' : 's'} em exercício</span>
+                      {rc.alertas > 0 && <span className="flex items-center gap-1 text-red-700 font-bold"><AlertTriangle size={12} /> {rc.alertas} vencendo ou vencido{rc.alertas === 1 ? '' : 's'}</span>}
+                      <span className="text-slate-400">{resumo(r)}</span>
+                    </p>
                   </div>
                   {o.comite && canEdit && (
                     <select
@@ -158,12 +188,25 @@ export const Orgaos: React.FC<{
                       {(Object.keys(ORGAO_TIPO_LABELS) as OrgaoTipo[]).map(t => <option key={t} value={t}>{ORGAO_TIPO_LABELS[t]}</option>)}
                     </select>
                   )}
-                  <button onClick={() => abrir(o.key)} className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-slate-600 hover:text-amber-700 px-3 py-2">
-                    {canEdit ? 'Regras' : 'Ver regras'} {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  <button onClick={() => abrir(o.key, 'composicao')} className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest px-3 py-2 ${isOpen && aba === 'composicao' ? 'text-amber-700' : 'text-slate-600 hover:text-amber-700'}`}>
+                    <Users size={14} /> Composição {isOpen && aba === 'composicao' ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                  </button>
+                  <button onClick={() => abrir(o.key, 'regras')} className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest px-3 py-2 ${isOpen && aba === 'regras' ? 'text-amber-700' : 'text-slate-600 hover:text-amber-700'}`}>
+                    {canEdit ? 'Regras' : 'Ver regras'} {isOpen && aba === 'regras' ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                   </button>
                 </div>
 
-                {isOpen && (
+                {isOpen && aba === 'composicao' && (
+                  <div className="border-t border-slate-100 p-5 bg-slate-50/60 rounded-b-xl">
+                    <Composicao
+                      clientId={clientId} orgaoKey={o.key} orgaoNome={o.nome} regras={r}
+                      mandatos={mandatos} members={members} canEdit={canEdit}
+                      onChange={setMandatos} addLog={addLog}
+                    />
+                  </div>
+                )}
+
+                {isOpen && aba === 'regras' && (
                   <div className="border-t border-slate-100 p-5 space-y-4 bg-slate-50/60 rounded-b-xl">
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {CAMPOS.map(c => (
