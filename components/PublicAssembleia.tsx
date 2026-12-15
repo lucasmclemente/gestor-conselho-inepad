@@ -81,6 +81,15 @@ export const PublicAssembleia: React.FC<{ token: string }> = ({ token }) => {
           {!info.participante.apto && <p className="text-xs text-red-600 mt-1">Seu cadastro não está apto a votar. Procure a secretaria.</p>}
         </div>
 
+        {Array.isArray(a.ordem_do_dia) && a.ordem_do_dia.length > 0 && (
+          <details className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+            <summary className="text-[10px] font-bold uppercase tracking-widest text-slate-400 cursor-pointer">Ordem do dia ({a.ordem_do_dia.length})</summary>
+            <ol className="list-decimal pl-5 mt-2 space-y-1 text-sm text-slate-700">
+              {a.ordem_do_dia.map((t: string, i: number) => <li key={i}>{t}</li>)}
+            </ol>
+          </details>
+        )}
+
         {aviso && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl p-3">{aviso}</div>}
 
         {/* Presença */}
