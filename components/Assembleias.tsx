@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { supabase } from '../services/supabaseClient';
 import { segmentTerms } from '../services/segmentTerms';
+import { generateEditalPDF, generateAtaAssembleiaPDF, textoResultado, vencedora } from '../services/generateAssembleiaPDF';
+import { checarEleicao, fimPorMeses, type Mandato } from '../services/mandatos';
 
 // F3 — Assembleia e colegiados ampliados (NÚCLEO AO VIVO).
 // Base de participantes sem login · assembleias · credenciamento (secretaria, no local, online) ·
 // quórum ao vivo por chamada (com modo telão) · votações abertas/secretas · links pessoais.
+// + EDITAL (ordem do dia, prazo, PDF e envio por e-mail com o link pessoal) e ENCERRAMENTO
+//   (ata com lista de presença e resultados; eleitos levados à composição do órgão — F1).
 
 type Chamada = { n: number; hora: string; tipo: 'pct' | 'min'; valor: number };
 
@@ -26,6 +30,25 @@ export const necessarios = (c: Chamada, aptos: number) => c.tipo === 'min' ? c.v
   : Math.ceil((c.valor / 100) * aptos - 1e-9);
 const textoRegra = (c: Chamada) => c.tipo === 'min' ? `mínimo de ${c.valor} presentes` : c.valor > 50 && c.valor < 51 ? 'metade + 1' : Math.abs(c.valor - 66.67) < 0.01 ? '2/3' : `${c.valor}%`;
 const OPCOES_PADRAO = ['Aprovar', 'Reprovar', 'Abster-se'];
+const ehBrancoAbst = (o: string) => /branco|nulo|absten|abster/i.test(o);
+// mesmo filtro da função de envio: e-mails de teste (.invalid etc.) não recebem
+const emailEntregavel = (e?: string | null) => {
+  const m = String(e || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m)) return false;
+  return !/\.(invalid|test|example|localhost)$/.test(m) && !/@(example|exemplo)\.(com|org|net)$/.test(m);
+};
+const normNome = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/^(dr|dra|prof|profa|sr|sra)\.?\s+/, '').replace(/\s+/g, ' ').trim();
+const diaAnterior = (iso: string) => {
+  const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const somaDias = (iso: string, n: number) => {
+  const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const hojeISO = () => new Date().toLocaleDateString('sv-SE');
+type Orgao = { key: string; nome: string };
 
 function parseCsv(txt: string) {
   const lines = txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -54,7 +77,8 @@ export const Assembleias: React.FC<{
   };
   useEffect(() => { setSel(null); setLoading(true); loadLista(); }, [clientId]);
 
-  if (sel) return <AssembleiaDetalhe a={sel} clientId={clientId} canEdit={canEdit} addLog={addLog} onBack={() => { setSel(null); loadLista(); }} onChange={loadLista} />;
+  const orgaos: Orgao[] = [{ key: 'principal', nome: terms.orgaoPrincipal }, ...comites.filter((c: any) => c.ativo !== false).map((c: any) => ({ key: String(c.id), nome: c.nome }))];
+  if (sel) return <AssembleiaDetalhe a={sel} clientId={clientId} clientName={clientName} orgaos={orgaos} comites={comites} canEdit={canEdit} addLog={addLog} onBack={() => { setSel(null); loadLista(); }} onChange={loadLista} />;
 
   return (
     <div className="space-y-6 animate-in fade-in">
@@ -283,14 +307,15 @@ const BaseParticipantes: React.FC<any> = ({ clientId, grupoPadrao, comites, canE
 };
 
 // ───────────────────────────── Detalhe da assembleia ─────────────────────────────
-const AssembleiaDetalhe: React.FC<any> = ({ a, clientId, canEdit, addLog, onBack, onChange }) => {
+const AssembleiaDetalhe: React.FC<any> = ({ a, clientId, clientName, orgaos, comites, canEdit, addLog, onBack, onChange }) => {
   const [parts, setParts] = useState<any[]>([]);
   const [pres, setPres] = useState<any[]>([]);
   const [vots, setVots] = useState<any[]>([]);
   const [abertos, setAbertos] = useState<any[]>([]);
   const [votou, setVotou] = useState<any[]>([]);
   const [secretos, setSecretos] = useState<any[]>([]);
-  const [aba, setAba] = useState<'painel' | 'credenciamento' | 'votacoes' | 'links'>('painel');
+  type Aba = 'edital' | 'painel' | 'credenciamento' | 'votacoes' | 'links' | 'encerramento';
+  const [aba, setAba] = useState<Aba>(a.status === 'convocada' ? 'edital' : a.status === 'encerrada' ? 'encerramento' : 'painel');
   const [telao, setTelao] = useState(false);
 
   const load = async () => {
@@ -398,15 +423,17 @@ const AssembleiaDetalhe: React.FC<any> = ({ a, clientId, canEdit, addLog, onBack
       </div>
 
       <div className="flex gap-2 flex-wrap">
-        {([['painel', 'Quórum'], ['credenciamento', 'Credenciamento'], ['votacoes', 'Votações'], ['links', 'Links pessoais']] as const).map(([k, l]) => (
+        {([['edital', 'Edital'], ['painel', 'Quórum'], ['credenciamento', 'Credenciamento'], ['votacoes', 'Votações'], ['links', 'Links pessoais'], ['encerramento', 'Encerramento e ata']] as const).map(([k, l]) => (
           <button key={k} onClick={() => setAba(k)} className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-widest ${aba === k ? 'bg-slate-900 text-amber-500' : 'bg-white border border-slate-200 text-slate-600'}`}>{l}</button>
         ))}
       </div>
 
       {aba === 'painel' && <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">{quorumBox()}</div>}
       {aba === 'credenciamento' && <Credenciamento a={a} parts={parts} pres={pres} canEdit={canEdit} reload={load} />}
-      {aba === 'votacoes' && <Votacoes a={a} vots={vots} parts={parts} abertos={abertos} resultado={resultado} presentes={presentesAptos.length} canEdit={canEdit} addLog={addLog} reload={load} />}
+      {aba === 'edital' && <Edital a={a} clientId={clientId} clientName={clientName} comites={comites} parts={parts} aptos={aptosSet.size} canEdit={canEdit} addLog={addLog} onChange={onChange} />}
+      {aba === 'votacoes' && <Votacoes a={a} vots={vots} parts={parts} abertos={abertos} resultado={resultado} presentes={presentesAptos.length} orgaos={orgaos} canEdit={canEdit} addLog={addLog} reload={load} />}
       {aba === 'links' && <Links a={a} />}
+      {aba === 'encerramento' && <Encerramento a={a} clientId={clientId} clientName={clientName} orgaos={orgaos} parts={parts} pres={pres} aptosSet={aptosSet} vots={vots} resultado={resultado} canEdit={canEdit} addLog={addLog} onChange={onChange} reload={load} />}
 
       {telao && (
         <div className="fixed inset-0 z-[100] bg-slate-50 overflow-auto p-12">
@@ -485,17 +512,29 @@ const Credenciamento: React.FC<any> = ({ a, parts, pres, canEdit, reload }) => {
 };
 
 // ───────────────────────────── Votações ─────────────────────────────
-const Votacoes: React.FC<any> = ({ a, vots, parts, abertos, resultado, presentes, canEdit, addLog, reload }) => {
-  const [f, setF] = useState({ titulo: '', tipo: 'aberta', opcoes: OPCOES_PADRAO.join('\n') });
+const Votacoes: React.FC<any> = ({ a, vots, parts, abertos, resultado, presentes, orgaos, canEdit, addLog, reload }) => {
+  const [f, setF] = useState({ titulo: '', tipo: 'aberta', opcoes: OPCOES_PADRAO.join('\n'), orgao_key: '' });
+  const [comp, setComp] = useState<Record<string, string>>({});
+  const opcoesForm = f.opcoes.split('\n').map(x => x.trim()).filter(Boolean);
+  const nomeOrgao = (k?: string | null) => orgaos.find((o: Orgao) => o.key === k)?.nome || '—';
   const [verNomes, setVerNomes] = useState<string | null>(null);
   const nome = (id: string) => parts.find((p: any) => p.id === id)?.nome || '—';
 
   const criar = async () => {
     const opcoes = f.opcoes.split('\n').map(s => s.trim()).filter(Boolean);
     if (!f.titulo.trim() || opcoes.length < 2) { alert('Informe o título e pelo menos 2 opções.'); return; }
-    const { error } = await supabase.from('assembleia_votacoes').insert({ assembleia_id: a.id, client_id: a.client_id, titulo: f.titulo.trim(), tipo: f.tipo, opcoes, ordem: vots.length + 1 });
+    // composição de cada chapa: "Nome; Cargo" por linha (só quando a votação elege um órgão)
+    const composicao: Record<string, { nome: string; cargo: string }[]> = {};
+    if (f.orgao_key) for (const o of opcoes.filter(o => !ehBrancoAbst(o))) {
+      const pessoas = (comp[o] || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+        const [nome, cargo] = l.split(/[;\t]/).map(x => x.trim());
+        return { nome, cargo: cargo || 'Conselheiro' };
+      }).filter(x => x.nome);
+      if (pessoas.length) composicao[o] = pessoas;
+    }
+    const { error } = await supabase.from('assembleia_votacoes').insert({ assembleia_id: a.id, client_id: a.client_id, titulo: f.titulo.trim(), tipo: f.tipo, opcoes, ordem: vots.length + 1, orgao_key: f.orgao_key || null, composicao });
     if (error) { alert(error.message); return; }
-    setF({ titulo: '', tipo: 'aberta', opcoes: OPCOES_PADRAO.join('\n') }); reload();
+    setF({ titulo: '', tipo: 'aberta', opcoes: OPCOES_PADRAO.join('\n'), orgao_key: '' }); setComp({}); reload();
   };
   const mudar = async (v: any, status: string) => {
     if (status === 'aberta' && a.status !== 'aberta') { alert('Abra a assembleia antes de abrir uma votação.'); return; }
@@ -521,6 +560,12 @@ const Votacoes: React.FC<any> = ({ a, vots, parts, abertos, resultado, presentes
               <div className="flex-1 min-w-[220px]">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{v.tipo === 'secreta' ? 'Voto secreto' : 'Voto nominal'} · {v.status === 'rascunho' ? 'preparada' : v.status === 'aberta' ? 'em votação' : 'encerrada'}</p>
                 <p className="text-base font-bold text-slate-800">{v.titulo}</p>
+                {v.orgao_key && <p className="text-[11px] text-amber-700 font-bold">Eleição para: {nomeOrgao(v.orgao_key)}{v.eleitos_aplicados_em ? ' · eleitos já na composição ✓' : ''}</p>}
+                {v.orgao_key && Object.keys(v.composicao || {}).length > 0 && (
+                  <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
+                    {Object.entries(v.composicao).map(([ch, ps]: any) => <p key={ch}><b>{ch}:</b> {ps.map((x: any) => `${x.nome} (${x.cargo})`).join(', ')}</p>)}
+                  </div>
+                )}
                 <p className="text-xs text-slate-500 mt-1"><b>{r.votantes}</b> votaram{v.status === 'aberta' ? ` · ${presentes} presentes aptos` : ''}</p>
               </div>
               {canEdit && v.status === 'rascunho' && <><button onClick={() => mudar(v, 'aberta')} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg">Abrir votação</button><button onClick={() => excluir(v)} className="text-[10px] text-slate-400 hover:text-red-600">excluir</button></>}
@@ -562,8 +607,23 @@ const Votacoes: React.FC<any> = ({ a, vots, parts, abertos, resultado, presentes
             </select>
             <button onClick={() => setF({ ...f, opcoes: OPCOES_PADRAO.join('\n') })} className="text-xs font-bold text-amber-700">Aprovar / Reprovar / Abster-se</button>
             <button onClick={() => setF({ ...f, tipo: 'secreta', opcoes: 'Chapa 1\nChapa 2\nVoto em branco' })} className="text-xs font-bold text-amber-700">Eleição por chapas</button>
+            <select className="border border-slate-200 rounded-lg px-3 py-2 text-sm" value={f.orgao_key} onChange={e => setF({ ...f, orgao_key: e.target.value })} title="Se esta votação elege um órgão, os eleitos podem ir direto para a composição (aba Encerramento)">
+              <option value="">Não elege órgão</option>
+              {orgaos.map((o: Orgao) => <option key={o.key} value={o.key}>Elege: {o.nome}</option>)}
+            </select>
           </div>
           <textarea className="w-full border border-slate-200 rounded-lg p-2 text-sm h-24" value={f.opcoes} onChange={e => setF({ ...f, opcoes: e.target.value })} placeholder="Uma opção por linha" />
+          {f.orgao_key && (
+            <div className="space-y-2 bg-slate-50 rounded-lg p-3">
+              <p className="text-[11px] text-slate-600">Composição de cada chapa/candidatura — uma pessoa por linha, no formato <b>Nome; Cargo</b> (ex.: <i>Dra. Ana Souza; Presidente</i>). Sem cargo, entra como Conselheiro.</p>
+              {opcoesForm.filter(o => !ehBrancoAbst(o)).map(o => (
+                <div key={o}>
+                  <p className="text-xs font-bold text-slate-700">{o}</p>
+                  <textarea className="w-full border border-slate-200 rounded-lg p-2 text-sm h-20 bg-white" value={comp[o] || ''} onChange={e => setComp({ ...comp, [o]: e.target.value })} placeholder={'Nome; Cargo\nNome; Cargo'} />
+                </div>
+              ))}
+            </div>
+          )}
           <button onClick={criar} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg">Adicionar</button>
         </div>
       )}
@@ -589,7 +649,7 @@ const Links: React.FC<{ a: any }> = ({ a }) => {
   const csv = () => (links || []).map(l => `${l.nome};${l.email || ''};${l.url}`).join('\n');
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
-      <p className="text-sm text-slate-600">Cada participante tem um <b>link pessoal e intransferível</b> para registrar presença (no local ou a distância) e votar pelo celular. O envio automático por e-mail com o edital vem na próxima etapa; por enquanto, gere e copie os links.</p>
+      <p className="text-sm text-slate-600">Cada participante tem um <b>link pessoal e intransferível</b> para registrar presença (no local ou a distância) e votar pelo celular. O envio por e-mail fica na aba Edital; aqui você gera e copia os links (para quem não tem e-mail, por exemplo).</p>
       <div className="flex gap-2 flex-wrap">
         <button disabled={busy} onClick={gerar} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg disabled:opacity-50">{busy ? 'Gerando…' : links ? 'Gerar de novo' : 'Gerar links pessoais'}</button>
         {links && links.length > 0 && <button onClick={() => copiar(csv())} className="text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg border border-slate-200 text-slate-600">Copiar todos (nome; e-mail; link)</button>}
@@ -618,6 +678,259 @@ const Links: React.FC<{ a: any }> = ({ a }) => {
           </div>
         </div>
       )}
+    </div>
+  );
+};
+
+// ───────────────────────────── Edital ─────────────────────────────
+const regrasDoGrupo = async (clientId: string, comites: any[], grupo: string) => {
+  const orgaoKey = comites.find((c: any) => c.nome === grupo)?.id;
+  const keys = orgaoKey ? [String(orgaoKey), 'principal'] : ['principal'];
+  const { data } = await supabase.from('orgao_regras').select('*').eq('client_id', clientId).in('orgao_key', keys);
+  return (data || []).find((x: any) => x.orgao_key === keys[0] && x.antecedencia_edital_dias) || (data || []).find((x: any) => x.antecedencia_edital_dias) || null;
+};
+
+const Edital: React.FC<any> = ({ a, clientId, clientName, comites, parts, aptos, canEdit, addLog, onChange }) => {
+  const [f, setF] = useState({ ordem: (a.ordem_do_dia || []).join('\n'), convocante: a.convocante || '', publicado: a.edital_publicado_em || '' });
+  const [antecedencia, setAntecedencia] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [envio, setEnvio] = useState<string | null>(null);
+  useEffect(() => { regrasDoGrupo(clientId, comites, a.grupo).then(r => setAntecedencia(r?.antecedencia_edital_dias ?? null)); }, [clientId, a.grupo]);
+  useEffect(() => { setF({ ordem: (a.ordem_do_dia || []).join('\n'), convocante: a.convocante || '', publicado: a.edital_publicado_em || '' }); }, [a.id, a.ordem_do_dia, a.convocante, a.edital_publicado_em]);
+
+  const ordem = f.ordem.split('\n').map((x: string) => x.trim()).filter(Boolean);
+  const ativos = parts.filter((p: any) => p.situacao === 'ativo');
+  const comEmail = ativos.filter((p: any) => emailEntregavel(p.email)).length;
+  const limite = antecedencia != null ? somaDias(a.data, -antecedencia) : null;
+  const diasAntes = f.publicado ? Math.round((new Date(a.data + 'T00:00:00').getTime() - new Date(f.publicado + 'T00:00:00').getTime()) / 86400000) : null;
+  const prazo = antecedencia == null ? null
+    : f.publicado ? (diasAntes! >= antecedencia ? { ok: true, t: `Publicado ${diasAntes} dias antes da assembleia — atende ao mínimo de ${antecedencia} dias.` } : { ok: false, t: `Publicado só ${diasAntes} dias antes — o mínimo configurado é ${antecedencia} dias.` })
+      : hojeISO() <= limite! ? { ok: true, t: `Publique até ${fmtData(limite!)} (mínimo de ${antecedencia} dias de antecedência).` }
+        : { ok: false, t: `O prazo mínimo de ${antecedencia} dias já passou (era ${fmtData(limite!)}). Avalie remarcar a assembleia.` };
+  const sujo = ordem.join('\n') !== (a.ordem_do_dia || []).join('\n') || f.convocante !== (a.convocante || '') || f.publicado !== (a.edital_publicado_em || '');
+
+  const salvar = async () => {
+    setSaving(true);
+    const { error } = await supabase.from('assembleias').update({ ordem_do_dia: ordem, convocante: f.convocante.trim() || null, edital_publicado_em: f.publicado || null }).eq('id', a.id);
+    setSaving(false);
+    if (error) { alert(error.message); return; }
+    addLog('Assembleia', `Atualizou o edital de "${a.titulo}"`);
+    onChange();
+  };
+  const pdf = () => generateEditalPDF({ clientName, aptos, a: { ...a, ordem_do_dia: ordem, convocante: f.convocante, edital_publicado_em: f.publicado || null } });
+  const enviar = async (teste: boolean) => {
+    if (sujo) { alert('Salve o edital antes de enviar.'); return; }
+    if (!ordem.length && !confirm('A ordem do dia está vazia. Enviar mesmo assim?')) return;
+    if (!teste && !confirm(`Enviar o edital por e-mail para ${comEmail} participante(s), cada um com o seu link pessoal?` +
+      (ativos.length - comEmail ? `\n\n${ativos.length - comEmail} sem e-mail válido ficam de fora: entregue o link a eles pela aba Links pessoais.` : '') +
+      (a.edital_enviado_em ? `\n\nAtenção: o edital já foi enviado em ${new Date(a.edital_enviado_em).toLocaleString('pt-BR')}. Todos receberão de novo.` : ''))) return;
+    setEnvio(teste ? 'Enviando o teste…' : 'Enviando…');
+    const { data, error } = await supabase.functions.invoke('assembleia-public', { body: { action: 'edital', assembleiaId: a.id, appOrigin: window.location.origin, teste } });
+    if (error || data?.error) { setEnvio(null); alert(data?.error || error?.message || 'Erro no envio.'); return; }
+    setEnvio(teste ? (data.enviados ? 'Teste enviado para o seu e-mail.' : 'Seu e-mail não pôde receber o teste.')
+      : `${data.enviados} e-mail(s) enviado(s)${data.falhas ? ` · ${data.falhas} falha(s)` : ''}${data.sem_email ? ` · ${data.sem_email} sem e-mail válido` : ''}.`);
+    if (!teste) { addLog('Assembleia', `Enviou o edital de "${a.titulo}" para ${data.enviados} participante(s)`); onChange(); }
+  };
+
+  const inp = 'w-full border border-slate-200 rounded-lg px-3 py-2 text-sm';
+  return (
+    <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+        <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Edital de convocação</p>
+        <label className="block text-xs font-bold text-slate-600">Ordem do dia <span className="font-normal text-slate-400">(um item por linha)</span>
+          <textarea disabled={!canEdit} className={inp + ' h-32 mt-1 font-normal'} value={f.ordem} onChange={e => setF({ ...f, ordem: e.target.value })}
+            placeholder={'Prestação de contas do exercício, com o parecer do Conselho Fiscal\nDestinação das sobras\nEleição do Conselho Fiscal'} />
+        </label>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label className="block text-xs font-bold text-slate-600">Quem convoca (nome, cargo)
+            <input disabled={!canEdit} className={inp + ' mt-1 font-normal'} value={f.convocante} onChange={e => setF({ ...f, convocante: e.target.value })} placeholder="Dr. Fulano de Tal, Presidente do Conselho de Administração" />
+          </label>
+          <label className="block text-xs font-bold text-slate-600">Data de publicação / afixação
+            <input disabled={!canEdit} type="date" className={inp + ' mt-1 font-normal'} value={f.publicado} onChange={e => setF({ ...f, publicado: e.target.value })} />
+          </label>
+        </div>
+        {prazo && <p className={`text-xs font-bold ${prazo.ok ? 'text-emerald-700' : 'text-red-600'}`}>{prazo.ok ? '✓ ' : '⚠ '}{prazo.t}</p>}
+        {antecedencia == null && <p className="text-xs text-slate-400">Sem prazo mínimo de edital nas regras do órgão (menu Órgãos → Regras).</p>}
+        <p className="text-xs text-slate-500">Aptos a votar hoje: <b>{aptos}</b> — esse número vai no edital, para o cálculo do quórum.</p>
+        <div className="flex gap-2 flex-wrap">
+          {canEdit && <button disabled={saving || !sujo} onClick={salvar} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg disabled:opacity-40">{saving ? 'Salvando…' : 'Salvar'}</button>}
+          <button onClick={pdf} className="bg-slate-900 text-amber-500 text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg">Baixar edital (PDF)</button>
+        </div>
+      </div>
+      {canEdit && a.status !== 'encerrada' && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+          <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Envio por e-mail</p>
+          <p className="text-sm text-slate-600">Cada participante recebe o edital e o seu <b>link pessoal</b> para registrar presença e votar. <b>{comEmail}</b> de {ativos.length} ativos têm e-mail válido{ativos.length - comEmail ? `; os outros ${ativos.length - comEmail} recebem o link pela aba Links pessoais` : ''}.</p>
+          {a.edital_enviado_em && <p className="text-xs text-emerald-700 font-bold">✓ Último envio: {new Date(a.edital_enviado_em).toLocaleString('pt-BR')} · {a.edital_enviados} e-mail(s)</p>}
+          <div className="flex gap-2 flex-wrap">
+            <button disabled={!!envio && envio.endsWith('…')} onClick={() => enviar(false)} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg disabled:opacity-40">Enviar edital para {comEmail}</button>
+            <button disabled={!!envio && envio.endsWith('…')} onClick={() => enviar(true)} className="text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg border border-slate-200 text-slate-600">Enviar um teste para mim</button>
+          </div>
+          {envio && <p className="text-xs font-bold text-slate-700">{envio}</p>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ───────────────────────────── Encerramento e ata ─────────────────────────────
+const Encerramento: React.FC<any> = ({ a, clientId, clientName, orgaos, parts, pres, aptosSet, vots, resultado, canEdit, addLog, onChange, reload }) => {
+  const chamadas: Chamada[] = (Array.isArray(a.chamadas) ? a.chamadas : []).slice().sort((x: Chamada, y: Chamada) => x.n - y.n);
+  // chamada de instalação sugerida: a 1ª cujo quórum já estava presente no horário (pelos horários de check-in);
+  // sem dado de horário, a 1ª cujo quórum o total de presentes atinge
+  const sugerida = useMemo(() => {
+    const aptosPres = pres.filter((p: any) => aptosSet.has(p.participante_id));
+    const local = (iso: string) => { const d = new Date(iso); return { dia: d.toLocaleDateString('sv-SE'), hora: d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) }; };
+    for (const c of chamadas) {
+      const ate = aptosPres.filter((p: any) => { const l = local(p.checkin_em); return l.dia < a.data || (l.dia === a.data && l.hora <= c.hora); }).length;
+      if (ate >= necessarios(c, aptosSet.size)) return c.n;
+    }
+    return chamadas.find(c => aptosPres.length >= necessarios(c, aptosSet.size))?.n ?? null;
+  }, [pres, aptosSet, a.chamadas, a.data]);
+  const [mesa, setMesa] = useState({ presidente: a.mesa_presidente || '', secretario: a.mesa_secretario || '', chamada: a.instalada_chamada ? String(a.instalada_chamada) : '' });
+  useEffect(() => { setMesa({ presidente: a.mesa_presidente || '', secretario: a.mesa_secretario || '', chamada: a.instalada_chamada ? String(a.instalada_chamada) : '' }); }, [a.id, a.mesa_presidente, a.mesa_secretario, a.instalada_chamada]);
+  const chamadaEscolhida = mesa.chamada ? Number(mesa.chamada) : sugerida;
+  const sujo = mesa.presidente !== (a.mesa_presidente || '') || mesa.secretario !== (a.mesa_secretario || '') || mesa.chamada !== (a.instalada_chamada ? String(a.instalada_chamada) : '');
+
+  const salvarMesa = async () => {
+    const { error } = await supabase.from('assembleias').update({ mesa_presidente: mesa.presidente.trim() || null, mesa_secretario: mesa.secretario.trim() || null, instalada_chamada: mesa.chamada ? Number(mesa.chamada) : null }).eq('id', a.id);
+    if (error) { alert(error.message); return; }
+    onChange();
+  };
+  const encerradas = vots.filter((v: any) => v.status === 'encerrada');
+  const ata = () => {
+    const nomeDe = new Map(parts.map((p: any) => [p.id, p]));
+    const presentes = pres.map((p: any) => {
+      const pp: any = nomeDe.get(p.participante_id) || {};
+      return { nome: pp.nome || '—', documento: maskDoc(pp.documento), via: p.via, hora: new Date(p.checkin_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), apto: aptosSet.has(p.participante_id) };
+    }).sort((x: any, y: any) => x.nome.localeCompare(y.nome));
+    generateAtaAssembleiaPDF({
+      clientName, aptos: aptosSet.size, presentes,
+      instalada: chamadas.find(c => c.n === chamadaEscolhida) || null,
+      a: { ...a, mesa_presidente: mesa.presidente, mesa_secretario: mesa.secretario },
+      votacoes: encerradas.map((v: any) => {
+        const r = resultado(v); const w = vencedora(v.opcoes || [], r.m);
+        return { titulo: v.titulo, tipo: v.tipo, opcoes: v.opcoes || [], resultado: r.m, votantes: r.votantes, composicaoVencedora: w ? (v.composicao || {})[w] || null : null };
+      }),
+    });
+  };
+  const eleicoes = encerradas.filter((v: any) => v.orgao_key);
+  const inp = 'w-full border border-slate-200 rounded-lg px-3 py-2 text-sm mt-1 font-normal';
+  return (
+    <div className="space-y-4">
+      {a.status !== 'encerrada' && <p className="text-xs text-amber-700 font-bold">A assembleia ainda está {a.status === 'aberta' ? 'em andamento' : 'convocada'}. A ata fica completa depois de encerrada.</p>}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+        <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Ata da assembleia</p>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <label className="block text-xs font-bold text-slate-600">Presidente da mesa<input disabled={!canEdit} className={inp} value={mesa.presidente} onChange={e => setMesa({ ...mesa, presidente: e.target.value })} /></label>
+          <label className="block text-xs font-bold text-slate-600">Secretário(a)<input disabled={!canEdit} className={inp} value={mesa.secretario} onChange={e => setMesa({ ...mesa, secretario: e.target.value })} /></label>
+          <label className="block text-xs font-bold text-slate-600">Instalada em
+            <select disabled={!canEdit} className={inp} value={mesa.chamada} onChange={e => setMesa({ ...mesa, chamada: e.target.value })}>
+              <option value="">{sugerida ? `Automático: ${sugerida}ª chamada` : 'Automático (quórum não atingido)'}</option>
+              {chamadas.map(c => <option key={c.n} value={c.n}>{c.n}ª chamada · {c.hora}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="text-xs text-slate-500">A ata traz a instalação, a ordem do dia, o resultado de cada votação encerrada ({encerradas.length}) e, em anexo, a lista de presença ({pres.length}). Confira com o estatuto antes de assinar.</p>
+        <div className="flex gap-2 flex-wrap">
+          {canEdit && <button disabled={!sujo} onClick={salvarMesa} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg disabled:opacity-40">Salvar</button>}
+          <button onClick={ata} className="bg-slate-900 text-amber-500 text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg">Baixar ata (PDF)</button>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+        <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Eleitos → composição dos órgãos</p>
+        {eleicoes.length === 0
+          ? <p className="text-sm text-slate-500">Nenhuma eleição encerrada. Ao preparar a votação, escolha "Elege: (órgão)" e informe a composição de cada chapa — aqui os eleitos vão direto para os mandatos.</p>
+          : eleicoes.map((v: any) => <EleitosParaMandatos key={v.id} v={v} a={a} clientId={clientId} orgaos={orgaos} resultado={resultado} canEdit={canEdit} addLog={addLog} reload={reload} />)}
+      </div>
+    </div>
+  );
+};
+
+const EleitosParaMandatos: React.FC<any> = ({ v, a, clientId, orgaos, resultado, canEdit, addLog, reload }) => {
+  const r = resultado(v);
+  const w = vencedora(v.opcoes || [], r.m);
+  const eleitos: { nome: string; cargo: string }[] = w ? (v.composicao || {})[w] || [] : [];
+  const orgao = orgaos.find((o: Orgao) => o.key === v.orgao_key);
+  const [mandatos, setMandatos] = useState<Mandato[]>([]);
+  const [regras, setRegras] = useState<any>(null);
+  const [porNome, setPorNome] = useState<Map<string, string>>(new Map());
+  const [inicio, setInicio] = useState(a.data);
+  const [fim, setFim] = useState('');
+  const [encerrar, setEncerrar] = useState(true);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    Promise.all([
+      supabase.from('orgao_mandatos').select('*').eq('client_id', clientId).eq('orgao_key', v.orgao_key),
+      supabase.from('orgao_regras').select('*').eq('client_id', clientId).eq('orgao_key', v.orgao_key).maybeSingle(),
+      supabase.from('members').select('id, name').eq('client_id', clientId).limit(5000),
+    ]).then(([{ data: ms }, { data: rg }, { data: mem }]) => {
+      setMandatos((ms || []) as Mandato[]); setRegras(rg); setFim(fimPorMeses(a.data, rg?.mandato_meses) || '');
+      // quem tem login no Boardplan é identificado pelo id (assim a checagem reconhece quem é reconduzido)
+      setPorNome(new Map((mem || []).map((m: any) => [normNome(m.name || ''), m.id])));
+    });
+  }, [v.id, v.orgao_key, clientId]);
+  const vigentes = mandatos.filter(m => m.status === 'vigente' && m.inicio < inicio);
+  const memberId = (nome: string) => porNome.get(normNome(nome)) || null;
+  const chec = useMemo(() => checarEleicao(mandatos, v.orgao_key, inicio, eleitos.map(e => ({ member_id: memberId(e.nome), nome: e.nome, cargo: e.cargo })), regras),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mandatos, inicio, regras, w, porNome]);
+
+  const registrar = async () => {
+    if (!eleitos.length) return;
+    if (fim && fim < inicio) { alert('O fim do mandato não pode ser antes do início.'); return; }
+    if (chec.renovacaoOk === false && !confirm(`A renovação ficou em ${chec.pctRenovacao.toLocaleString('pt-BR')}%, abaixo do mínimo de ${chec.minimoPct?.toLocaleString('pt-BR')}%. Registrar mesmo assim?`)) return;
+    if (chec.excedemReeleicao.length && !confirm(`Ultrapassa o limite de reeleições: ${chec.excedemReeleicao.map(x => x.nome).join(', ')}. Registrar mesmo assim?`)) return;
+    if (!confirm(`Registrar ${eleitos.length} eleito(s) em ${orgao?.nome}, com mandato de ${fmtData(inicio)} a ${fim ? fmtData(fim) : 'sem data de fim'}?`)) return;
+    setBusy(true);
+    const now = new Date().toISOString();
+    if (encerrar && vigentes.length) {
+      const fimAnterior = diaAnterior(inicio);
+      for (const m of vigentes) {
+        const novoFim = m.fim && m.fim < fimAnterior ? m.fim : (fimAnterior < m.inicio ? m.inicio : fimAnterior);
+        const { error } = await supabase.from('orgao_mandatos').update({ status: novoFim < hojeISO() ? 'encerrado' : 'vigente', fim: novoFim, updated_at: now }).eq('id', m.id);
+        if (error) { setBusy(false); alert('Erro ao encerrar mandatos anteriores: ' + error.message); return; }
+      }
+    }
+    const rows = eleitos.map(e => ({
+      client_id: clientId, orgao_key: v.orgao_key, member_id: memberId(e.nome), nome: e.nome, cargo: e.cargo,
+      forma: 'eleito', inicio, fim: fim || null, status: 'vigente', eleicao_data: a.data, obs: `Eleito(a) na ${a.titulo} (${w}).`,
+    }));
+    const { error } = await supabase.from('orgao_mandatos').insert(rows);
+    if (error) { setBusy(false); alert('Erro ao registrar: ' + error.message); return; }
+    await supabase.from('assembleia_votacoes').update({ eleitos_aplicados_em: now }).eq('id', v.id);
+    setBusy(false);
+    addLog('Órgãos', `Eleição registrada em ${orgao?.nome} pela assembleia "${a.titulo}": ${eleitos.map(e => e.nome).join(', ')} (renovação ${chec.pctRenovacao.toLocaleString('pt-BR')}%)`);
+    reload();
+  };
+
+  return (
+    <div className="border border-slate-200 rounded-lg p-4 space-y-2">
+      <p className="text-sm font-bold text-slate-800">{v.titulo} <span className="text-xs font-normal text-slate-500">→ {orgao?.nome || 'órgão removido'}</span></p>
+      <p className="text-xs text-slate-600">Resultado: <b>{textoResultado(v.opcoes || [], r.m)}</b></p>
+      {!w ? <p className="text-xs text-red-600">Sem chapa vencedora: não há eleitos a registrar.</p>
+        : !eleitos.length ? <p className="text-xs text-red-600">A composição da {w} não foi informada ao preparar a votação. Registre os eleitos em Órgãos → Composição.</p>
+          : (
+            <>
+              <ul className="text-xs text-slate-700 grid grid-cols-1 md:grid-cols-2 gap-1">{eleitos.map((e, i) => <li key={i}>• {e.nome} — {e.cargo}</li>)}</ul>
+              {v.eleitos_aplicados_em ? <p className="text-xs font-bold text-emerald-700">✓ Registrados na composição em {new Date(v.eleitos_aplicados_em).toLocaleDateString('pt-BR')}.</p> : canEdit && (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                    <label className="block text-xs font-bold text-slate-600">Início do mandato<input type="date" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm mt-1" value={inicio} onChange={e => { setInicio(e.target.value); const f2 = fimPorMeses(e.target.value, regras?.mandato_meses); if (f2) setFim(f2); }} /></label>
+                    <label className="block text-xs font-bold text-slate-600">Fim do mandato<input type="date" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm mt-1" value={fim} onChange={e => setFim(e.target.value)} /></label>
+                    <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={encerrar} onChange={e => setEncerrar(e.target.checked)} /> Encerrar os {vigentes.length} mandato(s) vigente(s) na véspera</label>
+                  </div>
+                  <p className={`text-xs font-bold ${chec.renovacaoOk === false ? 'text-red-600' : 'text-slate-600'}`}>
+                    {chec.novos} novo(s) e {chec.reconduzidos} reconduzido(s): renovação de {chec.pctRenovacao.toLocaleString('pt-BR')}%
+                    {chec.minimoPct != null ? (chec.renovacaoOk ? ` — atende ao mínimo de ${chec.minimoPct.toLocaleString('pt-BR')}%` : ` — abaixo do mínimo de ${chec.minimoPct.toLocaleString('pt-BR')}%`) : ''}
+                    {chec.excedemReeleicao.length ? ` · passa do limite de reeleições: ${chec.excedemReeleicao.map(x => x.nome).join(', ')}` : ''}
+                  </p>
+                  <button disabled={busy} onClick={registrar} className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg disabled:opacity-40">{busy ? 'Registrando…' : `Registrar eleitos em ${orgao?.nome}`}</button>
+                </>
+              )}
+            </>
+          )}
     </div>
   );
 };

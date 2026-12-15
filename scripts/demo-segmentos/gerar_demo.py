@@ -623,6 +623,143 @@ def periodos(n):
     end = addm(REF.replace(day=1), -1)
     return [addm(end, -i) for i in range(n - 1, -1, -1)]
 
+# --------------------------------------------------------------------------
+# F3 — Assembleias (base de participantes, AGO realizada e AGO convocada)
+# --------------------------------------------------------------------------
+ASM = {}  # cid -> dict(parts=[...], asms=[...], pres=[...], vots=[...], abertos=[...], votou=[...], secretos=[...])
+rnd_asm = random.Random(7)  # gerador próprio: não altera os nomes já gerados (CONSU)
+FEM = {'Ana', 'Carla', 'Eduarda', 'Gabriela', 'Isabela', 'Karina', 'Marina', 'Olívia', 'Raquel', 'Tânia', 'Yasmin', 'Letícia', 'Débora', 'Helena', 'Juliana', 'Mônica', 'Natália', 'Priscila', 'Sabrina'}
+def nome_med(meio=None):
+    p = rnd_asm.choice(NOMES)
+    return f"{'Dra.' if p in FEM else 'Dr.'} {p} {meio or rnd_asm.choice(SOBR) + ' ' + rnd_asm.choice(SOBR)}"
+
+def asm_pack(cid):
+    return ASM.setdefault(cid, dict(parts=[], asms=[], pres=[], vots=[], abertos=[], votou=[], secretos=[]))
+
+def asm_part(cid, grupo, nome, doc, apto=True, situacao='ativo'):
+    pk = asm_pack(cid)
+    pid = U(cid, 'part', grupo, nome)
+    pk['parts'].append(dict(id=pid, grupo=grupo, nome=nome, documento=doc, email=email(nome), situacao=situacao, apto=apto))
+    return pid
+
+def asm_votacao(cid, aid, ordem, titulo, tipo, opcoes, status, contagem=None, votantes=(), orgao_key=None, composicao=None,
+                aberta_em=None, encerrada_em=None, aplicados_em=None):
+    """contagem = {opção: n}; votantes = lista de participante_id na ordem em que recebem as opções"""
+    pk = asm_pack(cid)
+    vid = U(cid, 'vot', aid, ordem)
+    pk['vots'].append(dict(id=vid, assembleia_id=aid, titulo=titulo, tipo=tipo, opcoes=opcoes, status=status, ordem=ordem,
+                           orgao_key=orgao_key, composicao=composicao or {}, aberta_em=aberta_em, encerrada_em=encerrada_em,
+                           eleitos_aplicados_em=aplicados_em))
+    if contagem:
+        seq = [o for o, n in contagem.items() for _ in range(n)]
+        rnd_asm.shuffle(seq)
+        for i, (pid, op) in enumerate(zip(votantes, seq)):
+            if tipo == 'aberta':
+                pk['abertos'].append(dict(votacao_id=vid, participante_id=pid, opcao=op, votado_em=aberta_em))
+            else:
+                pk['votou'].append(dict(votacao_id=vid, participante_id=pid))
+                pk['secretos'].append(dict(id=U(cid, 'sec', vid, i), votacao_id=vid, opcao=op))
+    return vid
+
+# ---- Cooperativa: 150 cooperados (o CA e o CF também são cooperados)
+COOPERADOS = list(CA + CF + CF_SUP)
+_us = set(COOPERADOS)
+while len(COOPERADOS) < 150:
+    n = nome_med()
+    if n not in _us and n.split()[-1] != n.split()[-2]: _us.add(n); COOPERADOS.append(n)
+GRP_C = 'Cooperados'
+coop_pids = []
+for i, n in enumerate(COOPERADOS):
+    sit = 'desligado' if i in (148, 149) else 'ativo'
+    coop_pids.append(asm_part(coop.cid, GRP_C, n, f'COOP-{1001 + i}', apto=i not in (140, 141, 142, 143), situacao=sit))
+aptos_c = [pid for i, pid in enumerate(coop_pids) if i not in (140, 141, 142, 143, 148, 149)]  # 144 aptos
+CH_C = [{'n': 1, 'hora': '08:00', 'tipo': 'pct', 'valor': 66.67}, {'n': 2, 'hora': '09:00', 'tipo': 'pct', 'valor': 50.01},
+        {'n': 3, 'hora': '10:00', 'tipo': 'min', 'valor': 10}]
+OD_C = ['Prestação de contas do exercício, com o parecer do Conselho Fiscal e o relatório da auditoria independente',
+        'Destinação das sobras do exercício', 'Eleição do Conselho Fiscal', 'Assuntos gerais de interesse da cooperativa']
+# AGO realizada (ago_atual): instalada na 2ª chamada, 88 aptos presentes (62 no local, 26 a distância)
+aid = U(coop.cid, 'asm', 'ago', ago_atual.year)
+asm_pack(coop.cid)['asms'].append(dict(
+    id=aid, titulo=f'Assembleia Geral Ordinária {ago_atual.year}', tipo='AGO', grupo=GRP_C, data=iso(ago_atual),
+    local='Auditório da sede — Av. Exemplo, 1000', link_online='https://meet.exemplo.invalid/ago', chamadas=CH_C, status='encerrada',
+    ordem_do_dia=OD_C, convocante=f'{CA[0]}, Presidente do Conselho de Administração',
+    edital_publicado_em=iso(ago_atual - dt.timedelta(days=15)), instalada_chamada=2, mesa_presidente=CA[0], mesa_secretario=CA[2],
+    aberta_em=ts(ago_atual, 7, 45), encerrada_em=ts(ago_atual, 11, 40)))
+presentes_c = aptos_c[:88]
+for i, pid in enumerate(presentes_c):
+    h, mi = (8, 10 + (i * 49) // 80) if i < 80 else (9, 5 + (i - 80) * 3)
+    asm_pack(coop.cid)['pres'].append(dict(assembleia_id=aid, participante_id=pid, via='online' if i % 7 in (2, 5) and i < 78 else ('online' if i >= 84 else 'local'),
+                                           checkin_em=ts(ago_atual, h, mi)))
+asm_pack(coop.cid)['pres'].append(dict(assembleia_id=aid, participante_id=coop_pids[140], via='local', checkin_em=ts(ago_atual, 8, 40)))  # presente sem direito a voto
+asm_votacao(coop.cid, aid, 1, 'Prestação de contas do exercício e parecer do Conselho Fiscal', 'aberta', ['Aprovar', 'Reprovar', 'Abster-se'],
+            'encerrada', {'Aprovar': 79, 'Reprovar': 3, 'Abster-se': 6}, presentes_c, aberta_em=ts(ago_atual, 9, 50), encerrada_em=ts(ago_atual, 10, 5))
+asm_votacao(coop.cid, aid, 2, 'Destinação das sobras do exercício (proposta do Conselho de Administração)', 'aberta', ['Aprovar', 'Reprovar', 'Abster-se'],
+            'encerrada', {'Aprovar': 81, 'Reprovar': 2, 'Abster-se': 5}, presentes_c, aberta_em=ts(ago_atual, 10, 15), encerrada_em=ts(ago_atual, 10, 30))
+chapa2_cf = [nome_med() for _ in range(6)]
+comp_cf = {'Chapa 1': [{'nome': n, 'cargo': 'Presidente' if i == 0 else 'Conselheiro'} for i, n in enumerate(CF)] + [{'nome': n, 'cargo': 'Suplente'} for n in CF_SUP],
+           'Chapa 2': [{'nome': n, 'cargo': 'Presidente' if i == 0 else ('Conselheiro' if i < 3 else 'Suplente')} for i, n in enumerate(chapa2_cf)]}
+asm_votacao(coop.cid, aid, 3, 'Eleição do Conselho Fiscal', 'secreta', ['Chapa 1', 'Chapa 2', 'Voto em branco'], 'encerrada',
+            {'Chapa 1': 58, 'Chapa 2': 24, 'Voto em branco': 6}, presentes_c, orgao_key=cf_id, composicao=comp_cf,
+            aberta_em=ts(ago_atual, 10, 40), encerrada_em=ts(ago_atual, 11, 20), aplicados_em=ts(ago_atual, 14))
+# AGO do próximo ano: convocada, ordem do dia pronta, edital ainda não publicado (a demo mostra o prazo)
+ago_prox = dt.date(ago_atual.year + 1, 3, 28)
+aid2 = U(coop.cid, 'asm', 'ago', ago_prox.year)
+asm_pack(coop.cid)['asms'].append(dict(
+    id=aid2, titulo=f'Assembleia Geral Ordinária {ago_prox.year}', tipo='AGO', grupo=GRP_C, data=iso(ago_prox),
+    local='Auditório da sede — Av. Exemplo, 1000', link_online='https://meet.exemplo.invalid/ago', chamadas=CH_C, status='convocada',
+    ordem_do_dia=OD_C, convocante=f'{CA[0]}, Presidente do Conselho de Administração', edital_publicado_em=None, instalada_chamada=None,
+    mesa_presidente=None, mesa_secretario=None, aberta_em=None, encerrada_em=None))
+asm_votacao(coop.cid, aid2, 1, 'Prestação de contas do exercício e parecer do Conselho Fiscal', 'aberta', ['Aprovar', 'Reprovar', 'Abster-se'], 'rascunho')
+asm_votacao(coop.cid, aid2, 2, 'Destinação das sobras do exercício', 'aberta', ['Aprovar', 'Reprovar', 'Abster-se'], 'rascunho')
+novo_cf = nome_med('Moraes Teixeira')
+asm_votacao(coop.cid, aid2, 3, 'Eleição do Conselho Fiscal', 'secreta', ['Chapa 1', 'Chapa 2', 'Voto em branco'], 'rascunho', orgao_key=cf_id,
+            composicao={'Chapa 1': [{'nome': CF[1], 'cargo': 'Presidente'}, {'nome': CF[2], 'cargo': 'Conselheiro'}, {'nome': novo_cf, 'cargo': 'Conselheiro'}]
+                                   + [{'nome': nome_med(), 'cargo': 'Suplente'} for _ in range(3)],  # 4 novos de 6: atende à renovação de 1/3
+                        'Chapa 2': comp_cf['Chapa 2']})
+
+# ---- Fundação: reunião do CONSU (colegiado de 38, sem login) realizada há ~6 semanas
+GRP_F = 'Conselho Universitário (CONSU)'
+consu_pids = [asm_part(fun.cid, GRP_F, n, f'MAT-{20001 + i}') for i, n in enumerate(CONSU_NOMES)]
+d_consu = REF - dt.timedelta(days=42)
+while d_consu.weekday() != 2: d_consu -= dt.timedelta(days=1)
+aid3 = U(fun.cid, 'asm', 'consu', iso(d_consu))
+asm_pack(fun.cid)['asms'].append(dict(
+    id=aid3, titulo=f'Reunião ordinária do CONSU — {MES_CAP[d_consu.month - 1]}/{d_consu.year}', tipo='colegiado', grupo=GRP_F, data=iso(d_consu),
+    local='Sala dos Conselhos — Campus I', link_online='https://meet.exemplo.invalid/consu', chamadas=[{'n': 1, 'hora': '14:00', 'tipo': 'pct', 'valor': 50}],
+    status='encerrada', ordem_do_dia=['Regimento dos programas de pós-graduação', 'Calendário acadêmico do próximo ano', 'Informes da Reitoria'],
+    convocante=f'{REITOR}, Reitor e Presidente do CONSU', edital_publicado_em=iso(d_consu - dt.timedelta(days=9)), instalada_chamada=1,
+    mesa_presidente=REITOR, mesa_secretario=PRO_REIT, aberta_em=ts(d_consu, 13, 50), encerrada_em=ts(d_consu, 16, 20)))
+pres_f = consu_pids[:31]
+for i, pid in enumerate(pres_f):
+    asm_pack(fun.cid)['pres'].append(dict(assembleia_id=aid3, participante_id=pid, via='online' if i % 4 == 3 else 'local', checkin_em=ts(d_consu, 13, 40 + i // 2)))
+asm_votacao(fun.cid, aid3, 1, 'Aprovação do novo Regimento dos programas de pós-graduação', 'aberta', ['Aprovar', 'Reprovar', 'Abster-se'], 'encerrada',
+            {'Aprovar': 27, 'Reprovar': 1, 'Abster-se': 3}, pres_f, aberta_em=ts(d_consu, 14, 40), encerrada_em=ts(d_consu, 14, 55))
+asm_votacao(fun.cid, aid3, 2, f'Calendário acadêmico {d_consu.year + 1}', 'aberta', ['Aprovar', 'Reprovar', 'Abster-se'], 'encerrada',
+            {'Aprovar': 30, 'Abster-se': 1}, pres_f, aberta_em=ts(d_consu, 15, 20), encerrada_em=ts(d_consu, 15, 30))
+
+def assembleia_sql(cid):
+    pk = ASM.get(cid)
+    if not pk: return
+    insert('participantes_base', [dict(id=q(p['id']), client_id=q(cid), grupo=q(p['grupo']), nome=q(p['nome']), documento=q(p['documento']),
+                                       email=q(p['email']), situacao=q(p['situacao']), apto_votar=q(p['apto'])) for p in pk['parts']])
+    insert('assembleias', [dict(id=q(a['id']), client_id=q(cid), titulo=q(a['titulo']), tipo=q(a['tipo']), grupo=q(a['grupo']), data=q(a['data']),
+                                local=q(a['local']), link_online=q(a['link_online']), chamadas=jb(a['chamadas']), status=q(a['status']),
+                                ordem_do_dia=jb(a['ordem_do_dia']), convocante=q(a['convocante']), edital_publicado_em=q(a['edital_publicado_em']),
+                                instalada_chamada=q(a['instalada_chamada']), mesa_presidente=q(a['mesa_presidente']), mesa_secretario=q(a['mesa_secretario']),
+                                aberta_em=q(a['aberta_em']), encerrada_em=q(a['encerrada_em'])) for a in pk['asms']])
+    insert('assembleia_presencas', [dict(assembleia_id=q(x['assembleia_id']), participante_id=q(x['participante_id']), client_id=q(cid),
+                                         via=q(x['via']), checkin_em=q(x['checkin_em'])) for x in pk['pres']])
+    insert('assembleia_votacoes', [dict(id=q(v['id']), assembleia_id=q(v['assembleia_id']), client_id=q(cid), titulo=q(v['titulo']), tipo=q(v['tipo']),
+                                        opcoes=jb(v['opcoes']), status=q(v['status']), ordem=q(v['ordem']), orgao_key=q(v['orgao_key']),
+                                        composicao=jb(v['composicao']), aberta_em=q(v['aberta_em']), encerrada_em=q(v['encerrada_em']),
+                                        eleitos_aplicados_em=q(v['eleitos_aplicados_em'])) for v in pk['vots']])
+    insert('assembleia_votos_abertos', [dict(votacao_id=q(x['votacao_id']), participante_id=q(x['participante_id']), client_id=q(cid),
+                                             opcao=q(x['opcao']), votado_em=q(x['votado_em'])) for x in pk['abertos']])
+    insert('assembleia_votou', [dict(votacao_id=q(x['votacao_id']), participante_id=q(x['participante_id']), client_id=q(cid)) for x in pk['votou']])
+    sec = list(pk['secretos']); random.Random(cid).shuffle(sec)  # sem ordem que ligue o voto a quem votou
+    insert('assembleia_votos_secretos', [dict(id=q(x['id']), votacao_id=q(x['votacao_id']), client_id=q(cid), opcao=q(x['opcao'])) for x in sec])
+
+
 STRAT = {
     'DEMO_COOPERATIVA': dict(
         framework=dict(mission='Oferecer assistência médica de qualidade aos beneficiários, valorizando o trabalho do médico cooperado.',
@@ -783,6 +920,8 @@ delete from public.maturity_achievements where client_id in ({cids_sql});
 delete from public.governance_seals where client_id in ({cids_sql});
 delete from public.governance_settings where client_id in ({cids_sql});
 delete from public.conflito_declaracoes where client_id in ({cids_sql});
+delete from public.assembleias where client_id in ({cids_sql});
+delete from public.participantes_base where client_id in ({cids_sql});
 delete from public.orgao_mandatos where client_id in ({cids_sql});
 delete from public.orgao_regras where client_id in ({cids_sql});
 delete from public.meetings where client_id in ({cids_sql});
@@ -822,12 +961,16 @@ for C in (coop, fun):
              f"{q(ts(dt.date.fromisoformat(m['date']) - dt.timedelta(days=20), 9))});")
     strategy_sql(cid, STRAT[cid])
     maturity_sql(cid, STRAT[cid])
+    assembleia_sql(cid)
 
 emit("\ncommit;\n")
 emit(f"-- Conferência rápida\nselect client_id, (select count(*) from public.meetings m where m.client_id = c.client_id) reunioes, "
      f"(select count(*) from public.orgao_mandatos o where o.client_id = c.client_id) mandatos, "
      f"(select count(*) from public.maturity_answers a where a.client_id = c.client_id) maturidade, "
-     f"(select count(*) from public.indicator_readings r where r.client_id = c.client_id) leituras "
+     f"(select count(*) from public.indicator_readings r where r.client_id = c.client_id) leituras, "
+     f"(select count(*) from public.participantes_base p where p.client_id = c.client_id) participantes, "
+     f"(select count(*) from public.assembleias s where s.client_id = c.client_id) assembleias, "
+     f"(select count(*) from public.assembleia_presencas x where x.client_id = c.client_id) presencas "
      f"from public.clients c where client_id in ({cids_sql});")
 
 out = os.path.join(HERE, 'demo_seed.sql')

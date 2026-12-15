@@ -5,7 +5,8 @@ import { safeAppOrigin } from "../_shared/appOrigin.ts"
 
 // Assembleia e colegiados ampliados (F3) — acesso do PARTICIPANTE por link pessoal (sem login).
 // Ações públicas (validam o token HMAC k:'assembleia'): info, checkin, votar.
-// Ação de gestão (valida o JWT do usuário logado + RLS): links — gera os links pessoais.
+// Ações de gestão (validam o JWT do usuário logado + RLS): links — gera os links pessoais;
+// edital — envia o edital por e-mail, cada participante com o seu link (Resend batch, pula e-mails de teste).
 // Deploy com --no-verify-jwt (as ações públicas não têm JWT).
 
 const ALLOWED_ORIGINS = ['https://conselho.inepadconsulting.com', 'https://app.boardplan.com.br', 'http://localhost:3000']
@@ -33,6 +34,21 @@ const MSG: Record<string, string> = {
 }
 
 const DAY = 86400000
+
+const esc = (s: any) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string))
+const umaLinha = (s: any) => String(s ?? '').replace(/[\r\n\t]+/g, ' ').trim()
+// Domínios que nunca entregam (contas demo usam @exemplo.invalid): pula para não gerar devolução no Resend
+const emailEntregavel = (e?: string | null) => {
+  const m = String(e || '').trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m)) return false
+  return !/\.(invalid|test|example|localhost)$/.test(m) && !/@(example|exemplo)\.(com|org|net)$/.test(m)
+}
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
+const dataExtenso = (iso: string) => { const [y, m, d] = iso.slice(0, 10).split('-').map(Number); return `${d} de ${MESES[m - 1]} de ${y}` }
+const tipoExtenso = (a: any) => a.tipo === 'AGO' ? 'Assembleia Geral Ordinária' : a.tipo === 'AGE' ? 'Assembleia Geral Extraordinária' : a.tipo === 'colegiado' ? `Reunião do ${a.grupo}` : a.titulo
+const regraTxt = (c: any) => c.tipo === 'min' ? `mínimo de ${c.valor} aptos a votar` : (c.valor > 50 && c.valor < 51) ? 'metade mais um dos aptos' : Math.abs(c.valor - 66.67) < 0.01 ? '2/3 dos aptos' : `${c.valor}% dos aptos`
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const MAX_EDITAL = 5000
 
 serve(async (req) => {
   const c = cors(req)
@@ -71,12 +87,91 @@ serve(async (req) => {
       return json({ ok: true, links })
     }
 
+    // ── Gestão: enviar o edital por e-mail, cada um com o seu link pessoal ──
+    if (action === 'edital') {
+      const auth = req.headers.get('Authorization') || ''
+      if (!auth.startsWith('Bearer ')) return json({ error: 'Não autenticado.' }, 401)
+      const userClient = createClient(url, Deno.env.get('SUPABASE_ANON_KEY') ?? '', {
+        global: { headers: { Authorization: auth } }, auth: { persistSession: false },
+      })
+      const { data: u } = await userClient.auth.getUser()
+      const caller = u?.user
+      if (!caller) return json({ error: 'Não autenticado.' }, 401)
+      const { data: a } = await userClient.from('assembleias')
+        .select('id, client_id, titulo, tipo, grupo, data, local, link_online, chamadas, ordem_do_dia, convocante, status')
+        .eq('id', String(body.assembleiaId || '')).maybeSingle()
+      if (!a) return json({ error: 'Assembleia não encontrada ou sem permissão.' }, 403)
+      if (a.status === 'encerrada') return json({ error: 'A assembleia já foi encerrada.' }, 400)
+      const RESEND = Deno.env.get('RESEND_API_KEY')
+      if (!RESEND) return json({ error: 'Envio de e-mail não configurado.' }, 500)
+      const { data: cli } = await admin.from('clients').select('name').eq('client_id', a.client_id).maybeSingle()
+      const clientName = cli?.name || a.client_id
+      const { data: ps } = await admin.from('participantes_base').select('id, nome, email')
+        .eq('client_id', a.client_id).eq('grupo', a.grupo).eq('situacao', 'ativo').order('nome').limit(MAX_EDITAL + 1)
+      if ((ps || []).length > MAX_EDITAL) return json({ error: `Base acima de ${MAX_EDITAL} participantes: fale com o suporte para o envio.` }, 400)
+      const origin = safeAppOrigin(body.appOrigin)
+      const exp = new Date(a.data + 'T23:59:59-03:00').getTime() + 30 * DAY
+      const teste = body.teste === true
+      const alvo = teste ? (ps || []).slice(0, 1) : (ps || [])
+      if (!alvo.length) return json({ error: 'Nenhum participante ativo neste grupo.' }, 400)
+
+      const chamadas = (Array.isArray(a.chamadas) ? a.chamadas : []).slice().sort((x: any, y: any) => x.n - y.n)
+      const od = (Array.isArray(a.ordem_do_dia) ? a.ordem_do_dia : []).filter(Boolean)
+      const html = (nome: string, link: string) => `
+        <div style="font-family: sans-serif; max-width: 600px; margin: auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+          <div style="background: #0f172a; padding: 30px; text-align: center;">
+            <img src="https://app.boardplan.com.br/boardplan-logo-email.png" style="height: 40px;" />
+          </div>
+          <div style="padding: 36px; color: #1e293b;">
+            ${teste ? '<p style="background:#fef3c7;color:#92400e;padding:10px;border-radius:8px;font-size:12px;"><b>E-MAIL DE TESTE</b> — é assim que cada participante recebe. O link abaixo é o de ' + esc(nome) + '.</p>' : ''}
+            <p style="font-size: 11px; color: #b45309; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; margin: 0;">Edital de convocação</p>
+            <h2 style="color: #0f172a; font-style: italic; margin: 6px 0 4px;">${esc(tipoExtenso(a))}</h2>
+            <p style="font-size: 14px; margin: 0 0 18px; color: #475569;">${esc(clientName)}</p>
+            <p style="font-size: 14px;">Prezado(a) <b>${esc(nome)}</b>, você está convocado(a) para a ${esc(tipoExtenso(a))}${a.convocante ? ', por ' + esc(a.convocante) : ''}.</p>
+            <div style="background: #f8fafc; padding: 15px; border-radius: 8px; margin: 18px 0; font-size: 14px;">
+              <b>${esc(dataExtenso(a.data))}</b>${a.local ? '<br/>' + esc(a.local) : ''}${a.link_online ? '<br/><span style="color:#64748b">Participação também a distância</span>' : ''}
+              <ul style="margin: 10px 0 0; padding-left: 18px; color: #475569;">
+                ${chamadas.map((c: any) => `<li>${esc(c.n)}ª convocação às ${esc(c.hora)} — ${esc(regraTxt(c))}</li>`).join('')}
+              </ul>
+            </div>
+            ${od.length ? `<p style="font-size: 12px; font-weight: bold; text-transform: uppercase; color: #64748b;">Ordem do dia</p><ol style="font-size: 14px; padding-left: 20px;">${od.map((t: any) => `<li style="margin-bottom:4px">${esc(t)}</li>`).join('')}</ol>` : ''}
+            <div style="text-align: center; margin: 30px 0 10px;">
+              <a href="${esc(link)}" style="background: #b45309; color: white; padding: 14px 26px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px; display: inline-block;">Meu link pessoal: presença e voto</a>
+            </div>
+            <p style="text-align: center; font-size: 11px; color: #94a3b8;">Este link é pessoal e intransferível. No dia, use-o para registrar presença (no local ou a distância) e votar pelo celular. Não encaminhe este e-mail.</p>
+          </div>
+        </div>`
+
+      const subject = umaLinha(`CONVOCAÇÃO: ${tipoExtenso(a)} — ${clientName}`).slice(0, 180)
+      const msgs: any[] = []
+      let semEmail = 0
+      for (const p of alvo) {
+        const to = teste ? caller.email : p.email
+        if (!emailEntregavel(to)) { semEmail++; continue }
+        const t = await signToken({ k: 'assembleia', a: a.id, p: p.id, exp })
+        msgs.push({ from: 'Governança Boardplan <governanca@boardplan.com.br>', to: [String(to).trim()], reply_to: caller.email, subject, html: html(p.nome, `${origin}/?assembleia=${encodeURIComponent(t)}`) })
+      }
+      let enviados = 0, falhas = 0
+      for (let i = 0; i < msgs.length; i += 100) {
+        const lote = msgs.slice(i, i + 100)
+        const r = await fetch('https://api.resend.com/emails/batch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${RESEND}` }, body: JSON.stringify(lote),
+        })
+        if (r.ok) enviados += lote.length; else { falhas += lote.length; console.error('resend batch', r.status, await r.text()) }
+        if (i + 100 < msgs.length) await sleep(600)
+      }
+      if (!teste && enviados > 0) {
+        await userClient.from('assembleias').update({ edital_enviado_em: new Date().toISOString(), edital_enviados: enviados }).eq('id', a.id)
+      }
+      return json({ ok: true, teste, enviados, falhas, sem_email: semEmail, total: alvo.length })
+    }
+
     // ── Participante: token pessoal ──
     const tk = await verifyToken(String(body.token || ''))
     if (!tk || tk.k !== 'assembleia' || !tk.a || !tk.p) return json({ error: 'Link inválido ou expirado.' }, 401)
 
     const { data: a } = await admin.from('assembleias')
-      .select('id, client_id, titulo, tipo, grupo, data, local, link_online, status, chamadas').eq('id', tk.a).maybeSingle()
+      .select('id, client_id, titulo, tipo, grupo, data, local, link_online, status, chamadas, ordem_do_dia').eq('id', tk.a).maybeSingle()
     if (!a) return json({ error: 'Assembleia não encontrada.' }, 404)
     const { data: p } = await admin.from('participantes_base')
       .select('id, client_id, grupo, nome, situacao, apto_votar').eq('id', tk.p).maybeSingle()
@@ -128,7 +223,7 @@ serve(async (req) => {
     }
     return json({
       ok: true,
-      assembleia: { titulo: a.titulo, tipo: a.tipo, data: a.data, local: a.local, link_online: a.link_online, status: a.status },
+      assembleia: { titulo: a.titulo, tipo: a.tipo, data: a.data, local: a.local, link_online: a.link_online, status: a.status, ordem_do_dia: Array.isArray(a.ordem_do_dia) ? a.ordem_do_dia : [] },
       participante: { nome: p.nome, apto: p.situacao === 'ativo' && p.apto_votar },
       presenca: pres || null,
       votacoes: (vots || []).map((v: any) => ({
