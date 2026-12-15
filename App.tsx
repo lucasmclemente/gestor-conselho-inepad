@@ -11,7 +11,7 @@ import {
   Clock, CheckCircle2, AlertCircle, FileText, Send, X, Trash2, Coffee, Paperclip, Tag,
   Upload, Save, Lock, Target, FileCheck, BarChart3,
   PieChart as PieIcon, LogIn, User, Key, LogOut, UserCheck,
-  Mail, UserCog, Settings, Camera, UserCircle, History, Filter, MessageSquare, Download, ExternalLink, ListChecks, Plus, Edit2, Check, Menu, ChevronUp, ChevronDown, Play, Square, Timer, SkipForward, Building2, ChevronLeft, UserMinus, ThumbsUp, ThumbsDown, CircleSlash, MinusCircle, Archive, Search, PenLine, ShieldCheck, Scale, Monitor, MapPin, Gauge, TrendingUp, TrendingDown, Bell, Compass, Sparkles, Users, Activity, Landmark, Ban
+  Mail, UserCog, Settings, Camera, UserCircle, History, Filter, MessageSquare, Download, ExternalLink, ListChecks, Plus, Edit2, Check, Menu, ChevronUp, ChevronDown, Play, Square, Timer, SkipForward, Building2, ChevronLeft, UserMinus, ThumbsUp, ThumbsDown, CircleSlash, MinusCircle, Archive, Search, PenLine, ShieldCheck, Scale, Monitor, MapPin, Gauge, TrendingUp, TrendingDown, Bell, Compass, Sparkles, Users, Activity, Landmark, Ban, Vote
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, LineChart, Line, ReferenceLine } from 'recharts';
 import { PRIORITIES, PRIORITY_STYLES, PRIORITY_WEIGHT } from './constants';
@@ -22,6 +22,8 @@ import { PublicAtaApproval } from './components/PublicAtaApproval';
 import { PublicCollect } from './components/PublicCollect';
 import { PublicPautaMaterials } from './components/PublicPautaMaterials';
 import { PublicQA } from './components/PublicQA';
+import { PublicAssembleia } from './components/PublicAssembleia';
+import { Assembleias } from './components/Assembleias';
 import { LiveQA } from './components/LiveQA';
 import { ControllerArea } from './components/ControllerArea';
 import { SubtaskList } from './components/SubtaskList';
@@ -59,6 +61,10 @@ const App = () => {
   });
   const [qaCode] = useState<string | null>(() => {
     try { return new URLSearchParams(window.location.search).get('perguntas'); } catch { return null; }
+  });
+  // F3: link pessoal do participante da assembleia (sem login)
+  const [assembleiaToken] = useState<string | null>(() => {
+    try { return new URLSearchParams(window.location.search).get('assembleia'); } catch { return null; }
   });
   const [showDirectory] = useState<boolean>(() => {
     try { return new URLSearchParams(window.location.search).has('diretorio'); } catch { return false; }
@@ -4208,6 +4214,11 @@ const App = () => {
     return <PublicQA code={qaCode} />;
   }
 
+  // ── Assembleia: página do participante (link pessoal, sem login) ──
+  if (assembleiaToken) {
+    return <PublicAssembleia token={assembleiaToken} />;
+  }
+
   // ── Tela de definição de nova senha (após clicar no link do e-mail de recuperação) ──
   if (isRecovering) {
     return <RecoverPassword onDone={() => setIsRecovering(false)} />;
@@ -4268,6 +4279,7 @@ const App = () => {
             { id: 'dashboard', icon: <LayoutDashboard size={18} />, label: 'Dashboard' },
             { id: 'reunioes', icon: <Calendar size={18} />, label: segTerms.orgaoPrincipalMenu, action: () => setView('list') },
             { id: 'orgaos', icon: <Landmark size={18} />, label: 'Órgãos', institucional: true },
+            { id: 'assembleias', icon: <Vote size={18} />, label: 'Assembleias', institucional: true, staff: true },
             { id: 'plano-acao', icon: <ListChecks size={18} />, label: 'Plano de Ação' },
             { id: 'deliberacoes', icon: <Scale size={18} />, label: 'Deliberações' },
             { id: 'engajamento', icon: <Activity size={18} />, label: 'Engajamento', staff: true },
@@ -4527,6 +4539,16 @@ const App = () => {
               )}
               {activeMenu === 'engajamento' && canEdit && (
                 <Engajamento meetings={meetings} members={clientMembers} clientId={superAll ? null : (activeClientId || currentUser?.client_id)} clientName={superAll ? 'Consolidado Geral' : (clientProfile?.name || activeClientId || currentUser?.client_id)} />
+              )}
+              {activeMenu === 'assembleias' && segTerms.pacoteInstitucional && !superAll && canEdit && (
+                <Assembleias
+                  clientId={(activeClientId || currentUser?.client_id) as string}
+                  clientName={clientProfile?.name || activeClientId || currentUser?.client_id}
+                  segment={clientProfile?.segment}
+                  comites={comitesList}
+                  canEdit={canEdit}
+                  addLog={addLog}
+                />
               )}
               {activeMenu === 'orgaos' && segTerms.pacoteInstitucional && !superAll && (
                 <Orgaos

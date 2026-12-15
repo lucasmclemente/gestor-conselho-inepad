@@ -272,7 +272,7 @@ dir_id = coop.comite('Diretoria Executiva', 'diretoria')
 
 coop.regras = [
     dict(orgao_key='principal', mandato_meses=48, renovacao_minima_pct=33.33, max_reeleicoes=1,
-         antecedencia_edital_dias=10, quorum_1a_pct=66.67, quorum_2a_pct=50, quorum_3a_min=10,
+         antecedencia_edital_dias=10, quorum_1a_pct=66.67, quorum_2a_pct=50.01, quorum_3a_min=10,
          obs='Estatuto: mandato de 4 anos com renovação de 1/3 (Lei 5.764/71, art. 47).'),
     dict(orgao_key=cf_id, mandato_meses=12, renovacao_minima_pct=33.33, max_reeleicoes=None,
          antecedencia_edital_dias=None, quorum_1a_pct=None, quorum_2a_pct=None, quorum_3a_min=None,
