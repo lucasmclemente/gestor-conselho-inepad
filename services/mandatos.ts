@@ -68,9 +68,17 @@ export function textoVencimento(m: Mandato, hoje = todayISO()): string {
 export const emExercicio = (m: Mandato, hoje = todayISO()) => m.status === 'vigente' && m.inicio <= hoje;
 /** Eleito/indicado que ainda vai tomar posse (início > hoje). */
 export const aTomarPosse = (m: Mandato, hoje = todayISO()) => m.status === 'vigente' && m.inicio > hoje;
-/** O órgão já tem sucessão registrada para este mandato (outro mandato vigente começando depois dele). */
-export const temSucessao = (m: Mandato, todos: Mandato[]) =>
-  todos.some(x => x.id !== m.id && x.orgao_key === m.orgao_key && x.status === 'vigente' && x.inicio > m.inicio);
+/**
+ * O órgão já tem sucessão registrada para este mandato: outro mandato vigente do mesmo órgão cuja posse
+ * cai perto do FIM deste (até 180 dias antes). Colegas eleitos em ciclos anteriores de uma renovação
+ * escalonada (1/3 por ano, por exemplo) tomaram posse muito antes do fim e NÃO contam como sucessão.
+ */
+export const temSucessao = (m: Mandato, todos: Mandato[]) => {
+  if (!m.fim) return false;
+  const limite = toDate(m.fim).getTime() - 180 * DAY;
+  return todos.some(x => x.id !== m.id && x.orgao_key === m.orgao_key && x.status === 'vigente'
+    && x.inicio > m.inicio && toDate(x.inicio).getTime() >= limite);
+};
 /** Alerta de vencimento só para quem está em exercício e ainda não tem sucessão registrada. */
 export const alertaComSucessao = (m: Mandato, todos: Mandato[], hoje = todayISO()): Alerta =>
   m.inicio > hoje || temSucessao(m, todos) ? null : alertaVencimento(m, hoje);

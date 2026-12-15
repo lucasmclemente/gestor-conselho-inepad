@@ -168,6 +168,7 @@ export const PainelDeclaracoes: React.FC<{
   const [decls, setDecls] = useState<Declaracao[]>([]);
   const [loading, setLoading] = useState(true);
   const [aberto, setAberto] = useState<string | null>(null);
+  const [verSemLogin, setVerSemLogin] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -191,6 +192,9 @@ export const PainelDeclaracoes: React.FC<{
 
   const declDe = (p: Pessoa) => p.member_id ? decls.find(d => d.member_id === p.member_id) : undefined;
   const comLogin = pessoas.filter(p => p.member_id);
+  // Pessoas sem login (ex.: membros de colegiados grandes) não declaram no sistema:
+  // ficam resumidas numa linha, para não esconder quem precisa ser cobrado.
+  const semLogin = pessoas.filter(p => !p.member_id);
   const emDia = comLogin.filter(p => declDe(p)).length;
   const comVinculo = decls.filter(d => !d.sem_vinculos).length;
 
@@ -212,7 +216,7 @@ export const PainelDeclaracoes: React.FC<{
         <p className="p-5 text-sm italic text-slate-400">Registre a composição dos órgãos para acompanhar as declarações.</p>
       ) : (
         <ul className="divide-y divide-slate-100">
-          {pessoas.map(p => {
+          {comLogin.map(p => {
             const d = declDe(p);
             const isOpen = aberto === p.key;
             return (
@@ -222,9 +226,7 @@ export const PainelDeclaracoes: React.FC<{
                     <p className="text-sm font-bold text-slate-800">{p.nome}</p>
                     <p className="text-[11px] text-slate-400">{p.orgaos.join(' · ')}</p>
                   </div>
-                  {loading ? null : !p.member_id ? (
-                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border bg-slate-50 text-slate-500 border-slate-200" title="Pessoa sem login no Boardplan: colha a declaração em papel">Sem login</span>
-                  ) : d ? (
+                  {loading ? null : d ? (
                     <>
                       <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${d.sem_vinculos ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-violet-50 text-violet-700 border-violet-200'}`}>
                         {d.sem_vinculos ? 'Sem vínculos' : `${d.vinculos.length} vínculo(s)`}
@@ -247,6 +249,20 @@ export const PainelDeclaracoes: React.FC<{
               </li>
             );
           })}
+          {semLogin.length > 0 && (
+            <li className="px-5 py-3 bg-slate-50/60">
+              <button onClick={() => setVerSemLogin(v => !v)} className="w-full flex items-center gap-2 text-left text-xs text-slate-500 hover:text-slate-700">
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border bg-white text-slate-500 border-slate-200">Sem login</span>
+                <span className="flex-1">{semLogin.length} pessoa(s) sem acesso ao Boardplan — colha a declaração em papel.</span>
+                {verSemLogin ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              {verSemLogin && (
+                <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">
+                  {semLogin.map(p => `${p.nome} (${p.orgaos.join(', ')})`).join(' · ')}
+                </p>
+              )}
+            </li>
+          )}
         </ul>
       )}
     </div>
