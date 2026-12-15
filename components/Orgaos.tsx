@@ -4,6 +4,7 @@ import { Landmark, Plus, Save, Wand2, ChevronDown, ChevronUp, Info, Loader2, Use
 import { Composicao } from './Composicao';
 import { type Mandato, alertaComSucessao, emExercicio } from '../services/mandatos';
 import { generateComposicaoPDF } from '../services/generateComposicaoPDF';
+import { PainelDeclaracoes } from './DeclaracaoConflitos';
 import {
   segmentTerms, orgaoTipoLabel, ORGAO_TIPO_LABELS, SEGMENT_LABELS,
   type OrgaoTipo, type RegrasPadrao,
@@ -252,6 +253,17 @@ export const Orgaos: React.FC<{
             );
           })}
         </div>
+      )}
+
+      {/* Conflito de interesses: quem está em dia com a declaração anual (só a secretaria vê) */}
+      {canEdit && !loading && (
+        <PainelDeclaracoes
+          clientId={clientId}
+          pessoasEmExercicio={mandatos.filter(m => emExercicio(m)).map(m => ({
+            member_id: m.member_id || null, nome: m.nome,
+            orgao: orgaos.find(o => o.key === m.orgao_key)?.nome || 'Órgão',
+          }))}
+        />
       )}
 
       {canEdit && (

@@ -1,3 +1,4 @@
+import { eligibleVoters } from '../utils';
 import React, { useState, useMemo, useEffect } from 'react';
 import { supabase } from '../services/supabaseClient';
 import {
@@ -59,7 +60,7 @@ export const Engajamento: React.FC<{ meetings: any[]; members: any[]; clientName
     // Estatísticas no período
     for (const m of periodMeetings) {
       for (const d of (m.deliberacoes || [])) {
-        const voters: string[] = d.voters || []; const votes: Record<string, string> = d.votes || {};
+        const voters: string[] = eligibleVoters(d); const votes: Record<string, string> = d.votes || {};
         for (const n of voters) {
           const s = ensure(n); s.elVotes++;
           const v = votes[n];
@@ -86,7 +87,7 @@ export const Engajamento: React.FC<{ meetings: any[]; members: any[]; clientName
     for (const m of (meetings || [])) {
       const open = m.status !== 'Concluída';
       for (const d of (m.deliberacoes || [])) {
-        const voters: string[] = d.voters || []; const votes: Record<string, string> = d.votes || {};
+        const voters: string[] = eligibleVoters(d); const votes: Record<string, string> = d.votes || {};
         if (!open) continue;
         for (const n of voters) if (!votes[n]) ensure(n).pendVotes.push({ meetingTitle: m.title, label: d.title || 'Deliberação' });
       }

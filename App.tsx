@@ -11,11 +11,11 @@ import {
   Clock, CheckCircle2, AlertCircle, FileText, Send, X, Trash2, Coffee, Paperclip, Tag,
   Upload, Save, Lock, Target, FileCheck, BarChart3,
   PieChart as PieIcon, LogIn, User, Key, LogOut, UserCheck,
-  Mail, UserCog, Settings, Camera, UserCircle, History, Filter, MessageSquare, Download, ExternalLink, ListChecks, Plus, Edit2, Check, Menu, ChevronUp, ChevronDown, Play, Square, Timer, SkipForward, Building2, ChevronLeft, UserMinus, ThumbsUp, ThumbsDown, CircleSlash, MinusCircle, Archive, Search, PenLine, ShieldCheck, Scale, Monitor, MapPin, Gauge, TrendingUp, TrendingDown, Bell, Compass, Sparkles, Users, Activity, Landmark
+  Mail, UserCog, Settings, Camera, UserCircle, History, Filter, MessageSquare, Download, ExternalLink, ListChecks, Plus, Edit2, Check, Menu, ChevronUp, ChevronDown, Play, Square, Timer, SkipForward, Building2, ChevronLeft, UserMinus, ThumbsUp, ThumbsDown, CircleSlash, MinusCircle, Archive, Search, PenLine, ShieldCheck, Scale, Monitor, MapPin, Gauge, TrendingUp, TrendingDown, Bell, Compass, Sparkles, Users, Activity, Landmark, Ban
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, LineChart, Line, ReferenceLine } from 'recharts';
 import { PRIORITIES, PRIORITY_STYLES, PRIORITY_WEIGHT } from './constants';
-import { deliberationResult } from './utils';
+import { deliberationResult, eligibleVoters, impedidosDe } from './utils';
 import { BoardplanMark, BoardplanLogo } from './components/Brand';
 import { PublicVote } from './components/PublicVote';
 import { PublicAtaApproval } from './components/PublicAtaApproval';
@@ -29,6 +29,7 @@ import { ComitesAcompanhamento } from './components/ComitesAcompanhamento';
 import { MfaGate, MfaManageModal } from './components/Mfa';
 import { Engajamento } from './components/Engajamento';
 import { Orgaos } from './components/Orgaos';
+import { MinhaDeclaracaoCard } from './components/DeclaracaoConflitos';
 import { alertaComSucessao, textoVencimento, diasParaVencer } from './services/mandatos';
 import { segmentTerms, SEGMENT_LABELS, normalizeSegment, type Segment } from './services/segmentTerms';
 import { SealVerify } from './components/SealVerify';
@@ -365,7 +366,7 @@ const App = () => {
   useEffect(() => {
     if (!segTerms.pacoteInstitucional || !segCid) { setMandatosVigentes([]); return; }
     let active = true;
-    supabase.from('orgao_mandatos').select('id, orgao_key, nome, cargo, inicio, fim, status')
+    supabase.from('orgao_mandatos').select('id, orgao_key, member_id, nome, cargo, inicio, fim, status')
       .eq('client_id', segCid).eq('status', 'vigente')
       .then(({ data }) => { if (active) setMandatosVigentes(data || []); });
     return () => { active = false; };
@@ -373,6 +374,10 @@ const App = () => {
   const mandatosEmAlerta = mandatosVigentes
     .filter((m: any) => alertaComSucessao(m, mandatosVigentes))
     .sort((a: any, b: any) => (diasParaVencer(a) ?? 0) - (diasParaVencer(b) ?? 0));
+  // Declaração anual de vínculos (conflito de interesses): pedida a quem tem assento —
+  // mandato vigente registrado em algum órgão ou papel de Conselheiro no cliente
+  const pedeDeclaracaoConflito = segTerms.pacoteInstitucional && !superAll && !!segCid && !!currentUser?.id
+    && (mandatosVigentes.some((m: any) => m.member_id === currentUser.id) || effectiveRole === 'Conselheiro' || effectiveRole === 'Conselheiro Consultivo');
   const nomeOrgao = (key: string) => key === 'principal' ? segTerms.orgaoPrincipal : (comitesList.find((c: any) => String(c.id) === key)?.nome || 'Órgão');
   // Quem vê o menu/acompanhamento de Comitês = o Conselho (supervisores + Conselheiros)
   const canSeeComitesMenu = committeesEnabled && (canSuperviseComites || effectiveRole === 'Conselheiro' || effectiveRole === 'Conselheiro Consultivo');
@@ -1199,7 +1204,7 @@ const App = () => {
     const pendDelibs: any[] = [];
     for (const m of clientMeetings) {
       for (const d of (m.deliberacoes || [])) {
-        const voters: string[] = d.voters || []; const votes: any = d.votes || {};
+        const voters: string[] = eligibleVoters(d); const votes: any = d.votes || {};
         const voted = voters.filter((v) => votes[v]).length;
         if (voters.length > 0 && voted < voters.length) pendDelibs.push({ title: `Concluir deliberação: ${d.title} (${voted}/${voters.length} votos)`, dur: 10 });
       }
@@ -3354,6 +3359,57 @@ const App = () => {
     }
   };
 
+  // --- CONFLITO DE INTERESSES (F2) ---
+  // O próprio votante declara/retira impedimento via Edge Function (conselheiro não grava meetings direto).
+  const handleConflict = async (delibIndex: number, declare: boolean) => {
+    if (!currentMeeting.id) { alert('Salve a reunião antes.'); return; }
+    let motivo = '';
+    if (declare) {
+      const r = window.prompt('Declarar impedimento (conflito de interesses)\n\nVocê ficará fora desta votação e o impedimento constará na ata.\nInforme o motivo (ex.: "sou sócio do laboratório contratado"):', '');
+      if (r === null) return;
+      motivo = r.trim();
+      if (!motivo) { alert('Informe o motivo do impedimento.'); return; }
+    } else if (!window.confirm('Retirar a sua declaração de impedimento nesta deliberação?')) return;
+    const { data, error } = await supabase.functions.invoke('register-vote', {
+      body: { meetingId: currentMeeting.id, delibIndex, action: declare ? 'impedimento' : 'retirar_impedimento', motivo },
+    });
+    if (error || data?.error) { alert('Erro: ' + (error?.message || data?.error)); return; }
+    const updatedMeeting = { ...currentMeeting, deliberacoes: data.deliberacoes, ...(data.acoes ? { acoes: data.acoes } : {}) };
+    setCurrentMeeting(updatedMeeting);
+    setMeetings((prev: any) => prev.map((m: any) => m.id === currentMeeting.id ? updatedMeeting : m));
+    const t = (currentMeeting.deliberacoes || [])[delibIndex]?.title || '';
+    addLog('Conflito de interesses', `${declare ? 'Impedimento declarado' : 'Impedimento retirado'} em: ${t}`);
+    if (data.generatedAction) alert('✅ Deliberação aprovada! Uma ação foi criada no Plano de Ação.');
+  };
+
+  // A secretaria registra (ou retira) o impedimento declarado verbalmente durante a reunião.
+  const setImpedimentoSecretaria = async (delibIndex: number, nome: string) => {
+    if (!canEdit) return;
+    const delibs = [...(currentMeeting.deliberacoes || [])];
+    const d = delibs[delibIndex]; if (!d) return;
+    const imped = { ...impedidosDe(d) };
+    let votes = d.votes || {}; let voteNotes = d.voteNotes || {};
+    if (imped[nome]) {
+      if (!window.confirm(`Retirar o impedimento de ${nome}? Ele(a) volta a ser votante desta deliberação.`)) return;
+      delete imped[nome];
+    } else {
+      const r = window.prompt(`Registrar impedimento de ${nome} (conflito de interesses).\nEle(a) ficará fora desta votação e o impedimento constará na ata.\n\nMotivo:`, '');
+      if (r === null) return;
+      if (!r.trim()) { alert('Informe o motivo do impedimento.'); return; }
+      imped[nome] = { motivo: r.trim().slice(0, 500), declaradoEm: new Date().toISOString(), via: 'secretaria', por: currentUser?.name || '' };
+      votes = { ...votes }; delete votes[nome];
+      voteNotes = { ...voteNotes }; delete voteNotes[nome];
+    }
+    delibs[delibIndex] = { ...d, impedidos: imped, votes, voteNotes };
+    if (currentMeeting.id) {
+      const { error } = await supabase.from('meetings').update({ deliberacoes: delibs }).eq('id', currentMeeting.id);
+      if (error) { alert('Erro: ' + error.message); return; }
+    }
+    setCurrentMeeting({ ...currentMeeting, deliberacoes: delibs });
+    setMeetings((prev: any) => prev.map((m: any) => m.id === currentMeeting.id ? { ...m, deliberacoes: delibs } : m));
+    addLog('Conflito de interesses', `${imped[nome] ? 'Impedimento registrado' : 'Impedimento retirado'}: ${nome} em "${d.title}"`);
+  };
+
   const handleDeleteDelib = async (index: number) => {
     if (!window.confirm("Deseja excluir esta deliberação?")) return;
     const newDelibs = (currentMeeting.deliberacoes || []).filter((_: any, i: number) => i !== index);
@@ -4496,6 +4552,10 @@ const App = () => {
                       </select>
                     </div>
                   </div>
+                  {/* Conflito de interesses: declaração anual de vínculos do próprio usuário */}
+                  {pedeDeclaracaoConflito && (
+                    <MinhaDeclaracaoCard clientId={segCid as string} userId={currentUser.id} userName={currentUser.name} addLog={addLog} />
+                  )}
                   {/* Mandatos vencendo (≤90 dias) ou vencidos — só segmentos institucionais */}
                   {segTerms.pacoteInstitucional && !superAll && mandatosEmAlerta.length > 0 && (
                     <button onClick={() => setActiveMenu('orgaos')} className="group w-full bg-white p-5 rounded-xl border border-amber-200 shadow-sm flex items-start gap-4 text-left transition-all hover:shadow-md hover:border-amber-300">
@@ -5340,17 +5400,22 @@ const App = () => {
                         {/* Cards de deliberação */}
                         <div className="space-y-4">
                           {(currentMeeting.deliberacoes || []).map((d: any, i: any) => {
-                            const voters: string[] = d.voters || [];
+                            const allVoters: string[] = d.voters || [];
+                            const imped = impedidosDe(d);
+                            // Elegíveis = votantes menos os impedidos (conflito de interesses)
+                            const voters: string[] = allVoters.filter(v => !imped[v]);
                             const votes: Record<string, string> = d.votes || {};
                             // Resolve o nome do votante pelo nome OU pelo e-mail do usuário logado
                             const myVoterName = (() => {
-                              if (voters.includes(currentUser?.name)) return currentUser?.name;
+                              if (allVoters.includes(currentUser?.name)) return currentUser?.name;
                               const match = (currentMeeting.participants || []).find(
-                                (p: any) => p.email === currentUser?.email && voters.includes(p.name)
+                                (p: any) => p.email === currentUser?.email && allVoters.includes(p.name)
                               );
                               return match?.name ?? null;
                             })();
-                            const canUserVote = !!myVoterName && effectiveSeat !== 'consultivo';
+                            const myImped = myVoterName ? imped[myVoterName] : undefined;
+                            const canUserVote = !!myVoterName && effectiveSeat !== 'consultivo' && !myImped;
+                            const impedNames = allVoters.filter(v => imped[v]);
                             const userVote = myVoterName ? votes[myVoterName] : undefined;
                             const favorCount = voters.filter(v => votes[v] === 'Favor').length;
                             const contraCount = voters.filter(v => votes[v] === 'Contra').length;
@@ -5360,7 +5425,7 @@ const App = () => {
                             const allVoted = voters.length > 0 && pendingCount === 0;
                             const votersKey = `delib-voters-${i}`;
                             const internalParticipants = (currentMeeting.participants || []).filter((p: any) => !p.isExternal);
-                            const availableToAdd = internalParticipants.filter((p: any) => !voters.includes(p.name));
+                            const availableToAdd = internalParticipants.filter((p: any) => !allVoters.includes(p.name));
                             // Resultado
                             let resultLabel = 'SEM VOTANTES'; let resultCls = 'bg-slate-100 text-slate-400';
                             if (voters.length > 0 && !allVoted) { resultLabel = 'EM VOTAÇÃO'; resultCls = 'bg-amber-100 text-amber-700'; }
@@ -5412,14 +5477,26 @@ const App = () => {
                                       </div>
                                     </div>
                                     <textarea value={noteVal} onChange={e => setVoteJust(p => ({ ...p, [vjKey]: e.target.value }))} rows={2} maxLength={1000} placeholder="Justificativa do voto (opcional) — registrada junto ao seu voto" className="mt-3 w-full text-[11px] not-italic font-normal p-2.5 border border-amber-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-200 resize-none placeholder:text-amber-400/60" />
+                                    <button onClick={() => handleConflict(i, true)} className="mt-2 inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-widest not-italic text-slate-400 hover:text-violet-700 transition-colors"><Ban size={11} /> Tenho conflito de interesses — declarar impedimento</button>
                                   </div>
                                   );
                                 })()}
+                                {/* Votante que se declarou impedido */}
+                                {myImped && (
+                                  <div className="mx-5 my-3 p-4 bg-violet-50 rounded-xl border border-violet-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                    <div className="not-italic">
+                                      <span className="text-[9px] font-black uppercase text-violet-700 tracking-widest flex items-center gap-1"><Ban size={11} /> Você está impedido(a) nesta deliberação</span>
+                                      <p className="text-[11px] text-violet-800 font-normal mt-1">Motivo: {myImped.motivo || '—'}</p>
+                                      <p className="text-[9px] text-violet-500 font-normal mt-0.5">Você não vota neste item e o impedimento constará na ata.</p>
+                                    </div>
+                                    {myImped.via !== 'secretaria' && <button onClick={() => handleConflict(i, false)} className="text-[9px] font-bold uppercase tracking-widest not-italic text-violet-600 hover:text-violet-800 shrink-0">Retirar declaração</button>}
+                                  </div>
+                                )}
                                 {/* Votantes + placar */}
                                 <div className="p-5 border-t border-slate-50 flex flex-col sm:flex-row gap-5">
                                   <div className="flex-1">
                                     <div className="flex items-center justify-between mb-2">
-                                      <span className="text-[9px] font-bold uppercase text-slate-400 tracking-wider not-italic">Votantes ({voters.length})</span>
+                                      <span className="text-[9px] font-bold uppercase text-slate-400 tracking-wider not-italic">Votantes ({voters.length}){impedNames.length > 0 ? ` · ${impedNames.length} impedido(s)` : ''}</span>
                                       {canEdit && (
                                         <div className="relative" onClick={e => e.stopPropagation()}>
                                           <button onClick={() => setEditingRespsKey(editingRespsKey === votersKey ? null : votersKey)} className="text-[9px] font-bold not-italic text-slate-300 hover:text-amber-500 transition-colors flex items-center gap-1"><Plus size={10} /> adicionar</button>
@@ -5430,7 +5507,7 @@ const App = () => {
                                                 ? <p className="px-3 py-2 text-[9px] text-slate-300 italic font-normal">Todos os membros já adicionados</p>
                                                 : availableToAdd.map((p: any, pi: number) => (
                                                   <button key={pi} className="w-full text-left px-3 py-2 text-[10px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700 transition-colors flex items-center gap-2 not-italic"
-                                                    onClick={() => { updateDelibVoters(i, [...voters, p.name]); setEditingRespsKey(null); }}>
+                                                    onClick={() => { updateDelibVoters(i, [...allVoters, p.name]); setEditingRespsKey(null); }}>
                                                     <span className="w-5 h-5 rounded-full bg-slate-900 text-amber-400 flex items-center justify-center text-[8px] font-black shrink-0">{p.name[0]}</span>{p.name}
                                                   </button>
                                                 ))
@@ -5441,9 +5518,16 @@ const App = () => {
                                       )}
                                     </div>
                                     <div className="flex flex-wrap gap-1.5">
-                                      {voters.length === 0 && <span className="text-[9px] text-slate-300 italic font-normal">Nenhum votante definido</span>}
-                                      {voters.map((v: string) => {
+                                      {allVoters.length === 0 && <span className="text-[9px] text-slate-300 italic font-normal">Nenhum votante definido</span>}
+                                      {allVoters.map((v: string) => {
                                         const vote = votes[v];
+                                        if (imped[v]) return (
+                                          <span key={v} title={`Impedido: ${imped[v].motivo || ''}`} className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-full text-[9px] font-bold border bg-violet-50 text-violet-700 border-violet-200">
+                                            <span className="w-4 h-4 rounded-full bg-violet-600 text-white flex items-center justify-center text-[7px] font-black shrink-0">{v[0]}</span>
+                                            {v}<Ban size={9} className="ml-0.5" /><span className="text-[7px] font-normal not-italic">impedido</span>
+                                            {canEdit && <button onClick={e => { e.stopPropagation(); setImpedimentoSecretaria(i, v); }} title="Retirar impedimento" className="ml-0.5 text-violet-300 hover:text-violet-700 transition-colors"><X size={8} /></button>}
+                                          </span>
+                                        );
                                         return (
                                           <span key={v} className={`inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-full text-[9px] font-bold transition-all border ${vote === 'Favor' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : vote === 'Contra' ? 'bg-red-50 text-red-700 border-red-200' : vote === 'Abstenção' ? 'bg-slate-100 text-slate-500 border-slate-200' : 'bg-white text-slate-400 border-dashed border-slate-200'}`}>
                                             <span className="w-4 h-4 rounded-full bg-slate-700 text-white flex items-center justify-center text-[7px] font-black shrink-0">{v[0]}</span>
@@ -5452,11 +5536,22 @@ const App = () => {
                                             {vote === 'Contra' && <X size={9} className="text-red-500 ml-0.5" />}
                                             {vote === 'Abstenção' && <MinusCircle size={9} className="text-slate-400 ml-0.5" />}
                                             {!vote && <span className="ml-0.5 text-[7px] text-slate-300 font-normal not-italic">pendente</span>}
-                                            {canEdit && <button onClick={e => { e.stopPropagation(); updateDelibVoters(i, voters.filter(x => x !== v)); }} className="ml-0.5 text-slate-300 hover:text-red-500 transition-colors"><X size={8} /></button>}
+                                            {canEdit && <button onClick={e => { e.stopPropagation(); setImpedimentoSecretaria(i, v); }} title="Registrar impedimento (conflito de interesses)" className="ml-0.5 text-slate-300 hover:text-violet-600 transition-colors"><Ban size={8} /></button>}
+                                            {canEdit && <button onClick={e => { e.stopPropagation(); updateDelibVoters(i, allVoters.filter(x => x !== v)); }} className="ml-0.5 text-slate-300 hover:text-red-500 transition-colors"><X size={8} /></button>}
                                           </span>
                                         );
                                       })}
                                     </div>
+                                    {impedNames.length > 0 && (
+                                      <div className="mt-3 space-y-1.5">
+                                        <span className="text-[9px] font-bold uppercase text-violet-500 tracking-wider not-italic">Impedimentos declarados</span>
+                                        {impedNames.map((v: string) => (
+                                          <div key={v} className="text-[10px] not-italic font-normal text-violet-800 bg-violet-50 border border-violet-100 rounded-lg px-2.5 py-1.5">
+                                            <strong>{v}:</strong> {imped[v].motivo || '—'} <span className="text-violet-400">· {imped[v].via === 'secretaria' ? `registrado pela secretaria${imped[v].por ? ` (${imped[v].por})` : ''}` : imped[v].via === 'email' ? 'declarado por e-mail' : 'declarado no app'}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                     {Object.keys(d.voteNotes || {}).some((k: string) => voters.includes(k) && (d.voteNotes || {})[k]) && (
                                       <div className="mt-3 space-y-1.5">
                                         <span className="text-[9px] font-bold uppercase text-slate-400 tracking-wider not-italic">Justificativas</span>
@@ -6287,7 +6382,7 @@ const App = () => {
                           const favorNames = dvoters.filter((v) => dvotes[v] === 'Favor');
                           const contraNames = dvoters.filter((v) => dvotes[v] === 'Contra');
                           const abstNames = dvoters.filter((v) => dvotes[v] === 'Abstenção');
-                          const pendingNames = dvoters.filter((v) => !dvotes[v]);
+                          const pendingNames = dvoters.filter((v) => !dvotes[v] && !impedidosDe(d)[v]);
                           return (
                             <tr key={`${d.mId}-${d.idx}`} className="hover:bg-slate-50 transition-all align-top">
                               <td className="px-6 py-4 text-slate-800 max-w-md">
@@ -6318,6 +6413,7 @@ const App = () => {
                                     {contraNames.length > 0 && <p className="text-[9px] not-italic leading-snug text-red-600"><b>Contra:</b> {contraNames.join(', ')}</p>}
                                     {abstNames.length > 0 && <p className="text-[9px] not-italic leading-snug text-slate-500"><b>Abstenção:</b> {abstNames.join(', ')}</p>}
                                     {pendingNames.length > 0 && <p className="text-[9px] not-italic leading-snug text-amber-600"><b>Pendente:</b> {pendingNames.join(', ')}</p>}
+                                    {Object.keys(impedidosDe(d)).filter(v => dvoters.includes(v)).length > 0 && <p className="text-[9px] not-italic leading-snug text-violet-600"><b>Impedido(s):</b> {Object.keys(impedidosDe(d)).filter(v => dvoters.includes(v)).join(', ')}</p>}
                                   </div>
                                 )}
                               </td>

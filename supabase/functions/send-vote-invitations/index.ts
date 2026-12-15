@@ -93,7 +93,9 @@ serve(async (req) => {
     const delib = (delibId != null) ? delibs.find((d: any) => d.id === delibId) : delibs[delibIndex]
     if (!delib) return new Response(JSON.stringify({ error: 'Deliberação não encontrada.' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
-    const voterNames: string[] = delib.voters || []
+    // Quem se declarou impedido (conflito de interesses) não recebe convite de voto
+    const impedidos = (delib.impedidos && typeof delib.impedidos === 'object') ? delib.impedidos : {}
+    const voterNames: string[] = (delib.voters || []).filter((v: string) => !impedidos[v])
     if (voterNames.length === 0) return new Response(JSON.stringify({ error: 'A deliberação não tem votantes.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
     // Mapeia nomes dos votantes -> e-mails. Primeiro pelos participantes da reunião

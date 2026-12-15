@@ -1,7 +1,16 @@
 // Calcula o resultado de uma deliberação a partir dos votos
 // (mesma regra usada na aba da reunião e no repositório de atas)
+/** Impedimentos declarados (conflito de interesses) numa deliberação. */
+export type Impedimento = { motivo?: string; declaradoEm?: string; via?: 'app' | 'email' | 'secretaria'; por?: string };
+export const impedidosDe = (d: any): Record<string, Impedimento> => (d && typeof d.impedidos === 'object' && d.impedidos) || {};
+/** Votantes elegíveis = votantes menos quem se declarou impedido. */
+export const eligibleVoters = (d: any): string[] => {
+  const imp = impedidosDe(d);
+  return ((d?.voters || []) as string[]).filter(v => !imp[v]);
+};
+
 export function deliberationResult(d: any) {
-  const voters: string[] = d.voters || [];
+  const voters: string[] = eligibleVoters(d);
   const votes: Record<string, string> = d.votes || {};
   const favor = voters.filter(v => votes[v] === 'Favor').length;
   const contra = voters.filter(v => votes[v] === 'Contra').length;

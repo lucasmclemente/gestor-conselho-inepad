@@ -193,7 +193,8 @@ export async function generateAtaPDF(
       margin: { left: ML, right: ML },
       head:   [['Proposição', 'Favor', 'Contra', 'Abstenção', 'Resultado']],
       body:   deliberacoes.map((d: any) => {
-        const voters: string[]             = d.voters || [];
+        const imp = (d.impedidos && typeof d.impedidos === 'object') ? d.impedidos : {};
+        const voters: string[]             = (d.voters || []).filter((v: string) => !imp[v]); // sem os impedidos
         const votes: Record<string, string> = d.votes  || {};
         const favor = voters.filter(v => votes[v] === 'Favor').length;
         const contra = voters.filter(v => votes[v] === 'Contra').length;
@@ -229,9 +230,32 @@ export async function generateAtaPDF(
     });
     y = (doc as any).lastAutoTable.finalY + 8;
 
-    // Justificativas de voto (opcionais) — por deliberação
+    // Impedimentos (conflito de interesses) e justificativas de voto — por deliberação
     for (const d of deliberacoes) {
-      const dVoters: string[] = d.voters || [];
+      const imp: Record<string, any> = (d.impedidos && typeof d.impedidos === 'object') ? d.impedidos : {};
+      const impNames = (d.voters || []).filter((v: string) => imp[v]);
+      if (impNames.length > 0) {
+        y = checkPageBreak(doc, y, 14, H, W, ML, meeting.title);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(...C.primary);
+        const hl = doc.splitTextToSize(`Conflito de interesses — "${d.title || ''}"`, W - ML * 2);
+        doc.text(hl, ML, y);
+        y += hl.length * 4.2 + 2;
+        for (const v of impNames) {
+          const motivo = String(imp[v]?.motivo || '').trim();
+          const lines = doc.splitTextToSize(`Declarou-se impedido(a) e não votou: ${v}${motivo ? ` (${motivo})` : ''}.`, W - ML * 2 - 4);
+          const blockH = lines.length * 4 + 2;
+          y = checkPageBreak(doc, y, blockH + 2, H, W, ML, meeting.title);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(7);
+          doc.setTextColor(...C.slate600);
+          doc.text(lines, ML + 2, y + 3);
+          y += blockH;
+        }
+        y += 4;
+      }
+      const dVoters: string[] = (d.voters || []).filter((v: string) => !imp[v]);
       const dNotes: Record<string, string> = d.voteNotes || {};
       const entries = dVoters.filter((v) => (dNotes[v] || '').trim()).map((v) => `${v}: ${String(dNotes[v]).trim()}`);
       if (entries.length === 0) continue;

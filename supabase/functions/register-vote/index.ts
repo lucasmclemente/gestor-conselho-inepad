@@ -17,9 +17,13 @@ function getCorsHeaders(req: Request): Record<string, string> {
   }
 }
 
-// Mesma regra de resultado usada no app
+// Impedidos (conflito de interesses) ficam fora dos votantes elegíveis
+const impedidosDe = (d: any): Record<string, any> => (d && typeof d.impedidos === 'object' && d.impedidos) || {}
+
+// Mesma regra de resultado usada no app (sem os impedidos)
 function deliberationResult(d: any) {
-  const voters: string[] = d.voters || []
+  const imp = impedidosDe(d)
+  const voters: string[] = (d.voters || []).filter((v: string) => !imp[v])
   const votes: Record<string, string> = d.votes || {}
   const favor = voters.filter((v) => votes[v] === 'Favor').length
   const contra = voters.filter((v) => votes[v] === 'Contra').length
@@ -55,8 +59,13 @@ serve(async (req) => {
   const isSuper = role === 'SuperAdmin'
 
   try {
-    const { meetingId, delibIndex, delibId, voteType, justification } = await req.json()
-    if (!meetingId || !['Favor', 'Contra', 'Abstenção'].includes(voteType)) {
+    const { meetingId, delibIndex, delibId, voteType, justification, action, motivo } = await req.json()
+    // action: undefined (voto) | 'impedimento' (declara conflito de interesses) | 'retirar_impedimento'
+    const isConflict = action === 'impedimento' || action === 'retirar_impedimento'
+    if (action != null && !isConflict) {
+      return new Response(JSON.stringify({ error: 'Ação inválida.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    }
+    if (!meetingId || (!isConflict && !['Favor', 'Contra', 'Abstenção'].includes(voteType))) {
       return new Response(JSON.stringify({ error: 'Parâmetros inválidos.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 
@@ -85,12 +94,33 @@ serve(async (req) => {
     }
     if (!voterName) return new Response(JSON.stringify({ error: 'Você não é um votante elegível desta deliberação.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
-    const votes = { ...(delib.votes || {}), [voterName]: voteType }
-    // Justificativa opcional do voto (por votante)
-    const just = typeof justification === 'string' ? justification.trim().slice(0, 1000) : ''
-    const voteNotes = { ...(delib.voteNotes || {}) }
-    if (just) voteNotes[voterName] = just; else delete voteNotes[voterName]
-    let updatedDelib: any = { ...delib, votes, voteNotes }
+    const imp = { ...impedidosDe(delib) }
+    let updatedDelib: any
+    if (isConflict) {
+      if (action === 'impedimento') {
+        const m = typeof motivo === 'string' ? motivo.trim().slice(0, 500) : ''
+        if (!m) return new Response(JSON.stringify({ error: 'Informe o motivo do impedimento.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        imp[voterName] = { motivo: m, declaradoEm: new Date().toISOString(), via: 'app' }
+        // quem se declara impedido não mantém voto nem justificativa neste item
+        const votes = { ...(delib.votes || {}) }; delete votes[voterName]
+        const voteNotes = { ...(delib.voteNotes || {}) }; delete voteNotes[voterName]
+        updatedDelib = { ...delib, impedidos: imp, votes, voteNotes }
+      } else {
+        // só retira o que o próprio votante declarou (o registrado pela secretaria, só a secretaria retira)
+        if (!imp[voterName]) return new Response(JSON.stringify({ error: 'Não há impedimento declarado.' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        if (imp[voterName]?.via === 'secretaria') return new Response(JSON.stringify({ error: 'Este impedimento foi registrado pela secretaria; peça a ela para retirá-lo.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        delete imp[voterName]
+        updatedDelib = { ...delib, impedidos: imp }
+      }
+    } else {
+      if (imp[voterName]) return new Response(JSON.stringify({ error: 'Você declarou impedimento (conflito de interesses) nesta deliberação e não pode votar.' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+      const votes = { ...(delib.votes || {}), [voterName]: voteType }
+      // Justificativa opcional do voto (por votante)
+      const just = typeof justification === 'string' ? justification.trim().slice(0, 1000) : ''
+      const voteNotes = { ...(delib.voteNotes || {}) }
+      if (just) voteNotes[voterName] = just; else delete voteNotes[voterName]
+      updatedDelib = { ...delib, votes, voteNotes }
+    }
 
     // Aprovada -> vira ação (uma única vez)
     let newAcoes = meeting.acoes || []

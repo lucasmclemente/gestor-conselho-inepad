@@ -17,8 +17,12 @@ function getCorsHeaders(req: Request): Record<string, string> {
   }
 }
 
+// Impedidos (conflito de interesses) ficam fora dos votantes elegíveis
+const impedidosDe = (d: any): Record<string, any> => (d && typeof d.impedidos === 'object' && d.impedidos) || {}
+
 function deliberationApproved(d: any): boolean {
-  const voters: string[] = d.voters || []
+  const imp = impedidosDe(d)
+  const voters: string[] = (d.voters || []).filter((v: string) => !imp[v])
   const votes: Record<string, string> = d.votes || {}
   const favor = voters.filter((v) => votes[v] === 'Favor').length
   const contra = voters.filter((v) => votes[v] === 'Contra').length
@@ -37,7 +41,7 @@ serve(async (req) => {
   const admin = createClient(Deno.env.get('SUPABASE_URL') ?? '', SECRET, { auth: { autoRefreshToken: false, persistSession: false } })
 
   try {
-    const { token, action, choice, justification } = await req.json()
+    const { token, action, choice, justification, motivo } = await req.json()
     const payload = await verifyToken(token || '')
     if (!payload) return json({ error: 'Link inválido ou expirado.' }, 401)
 
@@ -49,7 +53,45 @@ serve(async (req) => {
     if (!delib) return json({ error: 'Deliberação não encontrada.' }, 404)
 
     if (action === 'info') {
-      return json({ ok: true, title: delib.title, voter: payload.v, currentVote: (delib.votes || {})[payload.v] || null, currentNote: (delib.voteNotes || {})[payload.v] || '' })
+      const im = impedidosDe(delib)[payload.v]
+      return json({ ok: true, title: delib.title, voter: payload.v, currentVote: (delib.votes || {})[payload.v] || null, currentNote: (delib.voteNotes || {})[payload.v] || '', impedimento: im ? { motivo: im.motivo || '', via: im.via || '' } : null })
+    }
+
+    // Conflito de interesses: o votante declara (ou retira) impedimento pelo link do e-mail
+    if (action === 'impedimento' || action === 'retirar_impedimento') {
+      if (meeting.status === 'Concluída') return json({ error: 'Esta reunião já foi concluída.' }, 403)
+      if (!(delib.voters || []).includes(payload.v)) return json({ error: 'Você não está na lista de votantes desta deliberação.' }, 403)
+      const imp = { ...impedidosDe(delib) }
+      let updatedDelib: any
+      if (action === 'impedimento') {
+        const m = typeof motivo === 'string' ? motivo.trim().slice(0, 500) : ''
+        if (!m) return json({ error: 'Informe o motivo do impedimento.' }, 400)
+        imp[payload.v] = { motivo: m, declaradoEm: new Date().toISOString(), via: 'email' }
+        const votes = { ...(delib.votes || {}) }; delete votes[payload.v]
+        const voteNotes = { ...(delib.voteNotes || {}) }; delete voteNotes[payload.v]
+        updatedDelib = { ...delib, impedidos: imp, votes, voteNotes }
+      } else {
+        if (!imp[payload.v]) return json({ error: 'Não há impedimento declarado.' }, 400)
+        if (imp[payload.v]?.via === 'secretaria') return json({ error: 'Este impedimento foi registrado pela secretaria; peça a ela para retirá-lo.' }, 403)
+        delete imp[payload.v]
+        updatedDelib = { ...delib, impedidos: imp }
+      }
+      let acoes = meeting.acoes || []
+      const wasGenerated = !!updatedDelib.actionGenerated
+      if (deliberationApproved(updatedDelib) && !wasGenerated) {
+        updatedDelib = { ...updatedDelib, actionGenerated: true }
+        acoes = [...acoes, {
+          id: Date.now(), title: updatedDelib.title, resps: [], resp: '', date: '',
+          obs: `Gerada automaticamente a partir da deliberação aprovada em ${new Date().toLocaleDateString('pt-BR')}.`,
+          status: 'Pendente', priority: 'Média', fromDeliberation: true,
+        }]
+      }
+      delibs[idx] = updatedDelib
+      const upd: any = updatedDelib.actionGenerated && !wasGenerated ? { deliberacoes: delibs, acoes } : { deliberacoes: delibs }
+      const { error } = await admin.from('meetings').update(upd).eq('id', meeting.id)
+      if (error) return json({ error: 'Erro ao registrar.' }, 400)
+      try { await admin.from('audit_logs').insert([{ username: payload.v, action: 'Conflito de interesses (e-mail)', details: `${action === 'impedimento' ? 'Impedimento declarado' : 'Impedimento retirado'} em: ${delib.title}`, client_id: meeting.client_id }]) } catch (_) { /* silencioso */ }
+      return json({ ok: true, title: delib.title, impedimento: action === 'impedimento' })
     }
 
     if (action === 'cast') {
@@ -57,6 +99,7 @@ serve(async (req) => {
       if (meeting.status === 'Concluída') return json({ error: 'Votação encerrada — esta reunião já foi concluída.' }, 403)
       if (!['Favor', 'Contra', 'Abstenção'].includes(choice)) return json({ error: 'Opção inválida.' }, 400)
       if (!(delib.voters || []).includes(payload.v)) return json({ error: 'Você não está na lista de votantes desta deliberação.' }, 403)
+      if (impedidosDe(delib)[payload.v]) return json({ error: 'Você declarou impedimento (conflito de interesses) nesta deliberação e não pode votar.' }, 403)
       const votes = { ...(delib.votes || {}), [payload.v]: choice }
       // Justificativa opcional do voto (por votante)
       const just = typeof justification === 'string' ? justification.trim().slice(0, 1000) : ''
