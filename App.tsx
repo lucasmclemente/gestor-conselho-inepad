@@ -11,7 +11,7 @@ import {
   Clock, CheckCircle2, AlertCircle, FileText, Send, X, Trash2, Coffee, Paperclip, Tag,
   Upload, Save, Lock, Target, FileCheck, BarChart3,
   PieChart as PieIcon, LogIn, User, Key, LogOut, UserCheck,
-  Mail, UserCog, Settings, Camera, UserCircle, History, Filter, MessageSquare, Download, ExternalLink, ListChecks, Plus, Edit2, Check, Menu, ChevronUp, ChevronDown, Play, Square, Timer, SkipForward, Building2, ChevronLeft, UserMinus, ThumbsUp, ThumbsDown, CircleSlash, MinusCircle, Archive, Search, PenLine, ShieldCheck, Scale, Monitor, MapPin, Gauge, TrendingUp, TrendingDown, Bell, Compass, Sparkles, Users, Activity
+  Mail, UserCog, Settings, Camera, UserCircle, History, Filter, MessageSquare, Download, ExternalLink, ListChecks, Plus, Edit2, Check, Menu, ChevronUp, ChevronDown, Play, Square, Timer, SkipForward, Building2, ChevronLeft, UserMinus, ThumbsUp, ThumbsDown, CircleSlash, MinusCircle, Archive, Search, PenLine, ShieldCheck, Scale, Monitor, MapPin, Gauge, TrendingUp, TrendingDown, Bell, Compass, Sparkles, Users, Activity, Landmark
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, LineChart, Line, ReferenceLine } from 'recharts';
 import { PRIORITIES, PRIORITY_STYLES, PRIORITY_WEIGHT } from './constants';
@@ -28,6 +28,8 @@ import { SubtaskList } from './components/SubtaskList';
 import { ComitesAcompanhamento } from './components/ComitesAcompanhamento';
 import { MfaGate, MfaManageModal } from './components/Mfa';
 import { Engajamento } from './components/Engajamento';
+import { Orgaos } from './components/Orgaos';
+import { segmentTerms, SEGMENT_LABELS, normalizeSegment, type Segment } from './services/segmentTerms';
 import { SealVerify } from './components/SealVerify';
 import { Diretorio } from './components/Diretorio';
 import { PublicTitularRequest } from './components/PublicTitularRequest';
@@ -354,6 +356,8 @@ const App = () => {
   const committeesEnabled = !!clientProfile?.committees_enabled;
   // Supervisor de comitês no front (espelha can_supervise_comites() do banco: Admin/Super ou Secretário)
   const canSuperviseComites = isAdm || isSec;
+  // Segmento do cliente ativo (MVP Cooperativas e Filantrópicas): terminologia + menu Órgãos
+  const segTerms = segmentTerms(clientProfile?.segment);
   // Quem vê o menu/acompanhamento de Comitês = o Conselho (supervisores + Conselheiros)
   const canSeeComitesMenu = committeesEnabled && (canSuperviseComites || effectiveRole === 'Conselheiro' || effectiveRole === 'Conselheiro Consultivo');
   // Nome do espaço ativo (Conselho ou o comitê selecionado) — usado no seletor e no título
@@ -2804,6 +2808,27 @@ const App = () => {
     }
   };
 
+  // Segmento do cliente (MVP Cooperativas e Filantrópicas). Fora de 'empresa', liga o add-on
+  // Comitês, pois cada órgão (Conselho Fiscal, Diretoria…) é um espaço próprio.
+  const setManagedSegment = async (seg: Segment) => {
+    if (!managedClientId) return;
+    const payload: any = {
+      client_id: managedClientId,
+      name: managedClientForm.name || managedClientId,
+      logo_url: managedClientForm.logo_url || '',
+      segment: seg,
+      ...(seg !== 'empresa' ? { committees_enabled: true } : {})
+    };
+    const { data, error } = await supabase.from('clients').upsert(payload, { onConflict: 'client_id' }).select().single();
+    if (error) { alert('Erro ao alterar o segmento: ' + error.message); return; }
+    if (data) {
+      setManagedClientProfile(data);
+      setAllClientsList(prev => prev.map((c: any) => c.client_id === managedClientId ? data : c));
+      if (managedClientId === (activeClientId || currentUser?.client_id)) setClientProfile(data);
+      addLog('Configuração', `Segmento de ${managedClientId} alterado para ${SEGMENT_LABELS[seg]}`);
+    }
+  };
+
   const toggleManagedWhatsApp = async () => {
     if (!managedClientId) return;
     const newVal = !managedClientProfile?.whatsapp_enabled;
@@ -4152,7 +4177,8 @@ const App = () => {
             { id: 'certificacao', icon: <ShieldCheck size={18} />, label: 'Certificação' },
           ] : [
             { id: 'dashboard', icon: <LayoutDashboard size={18} />, label: 'Dashboard' },
-            { id: 'reunioes', icon: <Calendar size={18} />, label: 'Conselho', action: () => setView('list') },
+            { id: 'reunioes', icon: <Calendar size={18} />, label: segTerms.orgaoPrincipalMenu, action: () => setView('list') },
+            { id: 'orgaos', icon: <Landmark size={18} />, label: 'Órgãos', institucional: true },
             { id: 'plano-acao', icon: <ListChecks size={18} />, label: 'Plano de Ação' },
             { id: 'deliberacoes', icon: <Scale size={18} />, label: 'Deliberações' },
             { id: 'engajamento', icon: <Activity size={18} />, label: 'Engajamento', staff: true },
@@ -4169,7 +4195,7 @@ const App = () => {
             { id: 'rubrica', icon: <Settings size={18} />, label: 'Rubrica', super: true },
             { id: 'auditoria', icon: <History size={18} />, label: 'Auditoria', adm: true }
           ]).map((item: any) => (
-            (!item.adm || isAdm) && (!item.addon || strategyEnabled) && (!item.super || isSuper) && (!item.crm || clientProfile?.crm_enabled) && (!item.qa || clientProfile?.qa_enabled) && (!item.comites || canSeeComitesMenu) && (!item.staff || canEdit) && (
+            (!item.adm || isAdm) && (!item.addon || strategyEnabled) && (!item.super || isSuper) && (!item.crm || clientProfile?.crm_enabled) && (!item.qa || clientProfile?.qa_enabled) && (!item.comites || canSeeComitesMenu) && (!item.staff || canEdit) && (!item.institucional || (segTerms.pacoteInstitucional && !superAll)) && (
               <button key={item.id} onClick={() => { setActiveMenu(item.id); if (item.action) item.action(); setIsMobileMenuOpen(false); }} className={`w-full flex items-center gap-3 rounded-lg transition-all ${activeMenu === item.id ? 'bg-amber-600 text-white shadow-sm' : 'hover:bg-slate-700 hover:text-white'} ${isSidebarCollapsed ? 'justify-center p-3' : 'px-4 py-3'}`}>
                 <span className="shrink-0">{item.icon}</span>
                 {!isSidebarCollapsed && <span className="truncate">{item.label}</span>}
@@ -4309,7 +4335,7 @@ const App = () => {
               <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5" title="Espaço de trabalho: Conselho ou um comitê">
                 <Users size={14} className="text-slate-500 shrink-0" />
                 <select value={activeComiteId || ''} onChange={e => setActiveComiteId(e.target.value || null)} className="text-[10px] font-bold uppercase tracking-widest bg-transparent outline-none cursor-pointer text-slate-700 max-w-[200px]">
-                  {iAmConselhoMember && <option value="">Conselho</option>}
+                  {iAmConselhoMember && <option value="">{segTerms.orgaoPrincipal}</option>}
                   {comitesList.map((c: any) => <option key={c.id} value={c.id}>{c.nome}</option>)}
                 </select>
               </div>
@@ -4412,6 +4438,18 @@ const App = () => {
               )}
               {activeMenu === 'engajamento' && canEdit && (
                 <Engajamento meetings={meetings} members={clientMembers} clientId={superAll ? null : (activeClientId || currentUser?.client_id)} clientName={superAll ? 'Consolidado Geral' : (clientProfile?.name || activeClientId || currentUser?.client_id)} />
+              )}
+              {activeMenu === 'orgaos' && segTerms.pacoteInstitucional && !superAll && (
+                <Orgaos
+                  clientId={activeClientId || currentUser?.client_id}
+                  clientName={clientProfile?.name || activeClientId || currentUser?.client_id}
+                  segment={clientProfile?.segment}
+                  committeesEnabled={!!clientProfile?.committees_enabled}
+                  comites={comitesList}
+                  canEdit={canSuperviseComites}
+                  onComitesChange={setComitesList}
+                  addLog={addLog}
+                />
               )}
               {activeMenu === 'dashboard' && (
                 <div className="space-y-6 animate-in fade-in">
@@ -7387,6 +7425,27 @@ const App = () => {
                             {managedClientProfile?.crm_enabled
                               ? <p className="text-[10px] text-emerald-600 font-bold not-italic flex items-center gap-1.5"><CheckCircle2 size={12} /> Add-on ativo — menu CRM visível e papel Comercial disponível</p>
                               : <p className="text-[10px] text-slate-400 font-normal not-italic">Add-on inativo — o cliente não verá o CRM</p>}
+                          </div>
+
+                          {/* Segmento do cliente (MVP Cooperativas e Filantrópicas) */}
+                          <div className="border-t border-slate-100 pt-5 space-y-3">
+                            <h4 className="text-[10px] font-bold uppercase text-slate-400 tracking-widest flex items-center gap-2">
+                              <Landmark size={13} className="text-amber-600" /> Segmento
+                            </h4>
+                            <div className="flex items-center justify-between gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200">
+                              <div>
+                                <p className="text-sm font-bold text-slate-800 italic">Tipo de organização — {managedClientForm.name || managedClientId}</p>
+                                <p className="text-[10px] text-slate-400 font-normal not-italic mt-0.5">Cooperativa, fundação ou associação adaptam a terminologia e liberam o menu "Órgãos" (liga também o add-on Comitês).</p>
+                              </div>
+                              <select
+                                value={normalizeSegment(managedClientProfile?.segment)}
+                                onChange={e => setManagedSegment(e.target.value as Segment)}
+                                className="text-sm border border-slate-200 rounded-lg px-3 py-2 bg-white"
+                                aria-label="Segmento do cliente"
+                              >
+                                {(Object.keys(SEGMENT_LABELS) as Segment[]).map(sg => <option key={sg} value={sg}>{SEGMENT_LABELS[sg]}</option>)}
+                              </select>
+                            </div>
                           </div>
 
                           {/* Add-on: Perguntas ao Vivo (Q&A de eventos) */}
