@@ -34,8 +34,12 @@ function errorPage(msg: string): Response {
   return html(`<div class="msg"><div class="ico">⚠️</div><h2>Não foi possível abrir a votação</h2><p>${esc(msg)}</p></div>`, 400)
 }
 
+// Impedidos (conflito de interesses) ficam fora dos votantes elegíveis
+const impedidosDe = (d: any): Record<string, any> => (d && typeof d.impedidos === 'object' && d.impedidos) || {}
+
 function deliberationApproved(d: any): boolean {
-  const voters: string[] = d.voters || []
+  const imp = impedidosDe(d)
+  const voters: string[] = (d.voters || []).filter((v: string) => !imp[v])
   const votes: Record<string, string> = d.votes || {}
   const favor = voters.filter((v) => votes[v] === 'Favor').length
   const contra = voters.filter((v) => votes[v] === 'Contra').length
@@ -93,6 +97,7 @@ serve(async (req) => {
     const { meeting, delib, idx, delibs } = await loadDelib(payload)
     if (!meeting || !delib) return errorPage('Deliberação não encontrada.')
     if (!(delib.voters || []).includes(payload.v)) return errorPage('Você não está na lista de votantes desta deliberação.')
+    if (impedidosDe(delib)[payload.v]) return errorPage('Você declarou impedimento (conflito de interesses) nesta deliberação e não pode votar.')
 
     const votes = { ...(delib.votes || {}), [payload.v]: choice }
     let updatedDelib: any = { ...delib, votes }

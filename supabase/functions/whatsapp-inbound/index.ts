@@ -166,7 +166,8 @@ async function searchDecisions(db: any, apiKey: string, emails: string[], enable
   if (meetings.length === 0) return { answer: null, reason: 'empty' }
 
   const resultOf = (d: any): string => {
-    const voters: string[] = d?.voters || []; const votes: Record<string, string> = d?.votes || {}
+    const imp = (d?.impedidos && typeof d.impedidos === 'object') ? d.impedidos : {}
+    const voters: string[] = (d?.voters || []).filter((v: string) => !imp[v]); const votes: Record<string, string> = d?.votes || {}
     const f = voters.filter(v => votes[v] === 'Favor').length, c = voters.filter(v => votes[v] === 'Contra').length, a = voters.filter(v => votes[v] === 'Abstenção').length
     const pend = voters.length - f - c - a
     if (voters.length === 0) return 'sem votação registrada'
@@ -377,6 +378,9 @@ serve(async (req) => {
         const voters = Array.isArray(d?.voters) ? d.voters : []
         const votes = (d?.votes && typeof d.votes === 'object') ? d.votes : {}
         if (!voters.some((v: any) => names.has(norm(v)))) continue
+        // impedido (conflito de interesses) não tem voto pendente neste item
+        const impMap = (d?.impedidos && typeof d.impedidos === 'object') ? d.impedidos : {}
+        if (voters.some((v: any) => names.has(norm(v)) && impMap[v])) continue
         const votedKey = Object.keys(votes).find((k) => names.has(norm(k)))
         if (!votedKey && String(m.date) >= cutoff) {
           const vName = voters.find((v: any) => names.has(norm(v))) || name

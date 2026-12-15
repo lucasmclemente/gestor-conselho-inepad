@@ -148,7 +148,7 @@ export function generateMeetingPDF(meeting: any, clientName: string) {
         if      (v === 'Favor')     favor++;
         else if (v === 'Contra')    contra++;
         else if (v === 'Abstenção') abstencao++;
-        else pendente++;
+        else if (!(d.impedidos || {})[voter]) pendente++; // impedido nao conta como pendente
       }
 
       const summary = [
@@ -178,7 +178,7 @@ export function generateMeetingPDF(meeting: any, clientName: string) {
           startY: y,
           margin: { left: ML, right: ML },
           head: [['Conselheiro', 'Voto']],
-          body: voters.map(v => [v, votes[v] || 'Pendente']),
+          body: voters.map(v => [v, (d.impedidos || {})[v] ? 'Impedido' : (votes[v] || 'Pendente')]),
           styles:     { fontSize: 7, cellPadding: 2.5 },
           headStyles: { fillColor: C.slate600, textColor: C.white, fontStyle: 'bold', fontSize: 7 },
           alternateRowStyles: { fillColor: C.light },

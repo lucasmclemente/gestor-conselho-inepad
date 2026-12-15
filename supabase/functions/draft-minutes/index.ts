@@ -67,12 +67,15 @@ const SCHEMA = {
 
 // Calcula o resultado de uma deliberação (mesma regra do front)
 function delibResumo(d: any): string {
-  const voters: string[] = d.voters || []
+  const imp: Record<string, any> = (d.impedidos && typeof d.impedidos === 'object') ? d.impedidos : {}
+  const voters: string[] = (d.voters || []).filter((v: string) => !imp[v])
   const votes: Record<string, string> = d.votes || {}
   const favor = voters.filter(v => votes[v] === 'Favor').length
   const contra = voters.filter(v => votes[v] === 'Contra').length
   const abst = voters.filter(v => votes[v] === 'Abstenção').length
-  return `${favor} a favor, ${contra} contra, ${abst} abstenção(ões)`
+  const impNames = (d.voters || []).filter((v: string) => imp[v])
+  const impTxt = impNames.length ? `; declararam-se impedidos (conflito de interesses) e não votaram: ${impNames.join(', ')}` : ''
+  return `${favor} a favor, ${contra} contra, ${abst} abstenção(ões)${impTxt}`
 }
 
 serve(async (req) => {
